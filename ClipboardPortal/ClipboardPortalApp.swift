@@ -15,8 +15,16 @@ import KeyboardShortcuts
 // - APNs has a content size limit of around 1000 characters, which is way too low for general clipboard contents
 // - Fetching every X seconds was less satisfying. WebSockets are so fast!
 
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
+    private lazy var startup = AppStartup {
+        await SettingsStore.shared.load()
+        await UserStore.shared.load()
+    }
+
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+        TransferDiagnostics.record("app launched build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown")")
+        Task { await startup.waitUntilReady() }
         // Handle global shortcut for pasting
         KeyboardShortcuts.onKeyDown(for: .sendToFriend) {
             Task { await ClipboardManager.shared.sendClipboardContent() } // Paste clipboard contents
@@ -54,6 +62,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        TransferDiagnostics.record("AppDelegate received URLs count=\(urls.count)")
         // Handle app url e.g. clipboardportal://paste?content=Something
         for url in urls {
             handleIncomingURL(url)
@@ -61,48 +70,64 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleIncomingURL(_ url: URL) {
-        print("Open URL \(url)")
-        // Handle the URL here
-        if url.scheme == "clipboardportal" {
-            if url.host == "paste" {
-                // Parse URL components to access query items
-                guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
-                      let queryItems = components.queryItems else {
-                    print("Invalid URL or missing components")
-                    return
+        TransferDiagnostics.record("URL handler invoked action=\(url.host ?? "unknown")")
+        Task {
+            do {
+                let action = try AppLinkAction(url: url)
+                // URL events can arrive before the main window's tasks run.
+                await startup.waitUntilReady()
+                TransferDiagnostics.record("startup ready userLoaded=\(UserStore.shared.user != nil) receiverConfigured=\(!SettingsStore.shared.settingsData.receiverId.isEmpty)")
+                guard UserStore.shared.user != nil else {
+                    throw AppLinkError.invalid("Could not load your user. Please check Clipboard Portal.")
                 }
-                let type = queryItems.first(where: { $0.name == "type" })?.value ?? "text"
-                let content = queryItems.first(where: { $0.name == "content" })?.value
-                if let content = content {
-                    print("Type: \(type), Content: \(content)")
-                    Task {
-                        let clipboardContent: ClipboardContent? = switch type {
-                        case "text": .text(content)
-                        case "file": if let url = URL(string: content) { .file(url) } else { nil }
-                        case "fileCollection": if let url = URL(string: content) { .fileCollection(url, []) } else { nil }
-                        default: .text(content)
-                        }
-                        guard let clipboardContent else { return }
-                        await ClipboardManager.shared.sendClipboardContent(clipboardContent)
-                        print("Sent clipboard contents!")
-                    }
-                } else {
-                    print("Wrong URL: Missing content GET param")
+                switch action {
+                case .pasteText(let text):
+                    await ClipboardManager.shared.sendClipboardContent(.text(text))
+                case .pasteFile(let fileURL, let isCollection):
+                    try await sendLinkedFile(fileURL, isCollection: isCollection)
+                case .recover(let regex):
+                    await ClipboardManager.shared.recoverLastReceivedClipboardItem(matching: regex)
                 }
-            }
-            else if url.host == "recover" { // Recover last received clipboard item by regex
-                guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
-                      let queryItems = components.queryItems else {
-                    print("Invalid URL or missing components")
-                    return
-                }
-                let regexString = queryItems.first(where: { $0.name == "regex" })?.value ?? ""
-                Task {
-                    await ClipboardManager.shared.recoverLastReceivedClipboardItem(matching: regexString)
-                }
+            } catch {
+                TransferDiagnostics.record("URL failed: \(error.localizedDescription)")
+                ClipboardManager.shared.sendErrorMessage = error.localizedDescription
             }
         }
     }
+
+    private func sendLinkedFile(_ fileURL: URL, isCollection: Bool) async throws {
+        TransferDiagnostics.record("linked file readable=\(FileManager.default.isReadableFile(atPath: fileURL.path))")
+        var readableURL = fileURL
+        // A file URL inside a custom URL scheme carries no sandbox permission.
+        // Downloads/already authorized files can be sent directly; otherwise ask
+        // macOS for access to this specific file rather than silently failing.
+        if !FileManager.default.isReadableFile(atPath: fileURL.path) {
+            let panel = NSOpenPanel()
+            panel.title = "Allow Clipboard Portal to send this file"
+            panel.message = "Select \(fileURL.lastPathComponent) to allow access and send it to your configured friend."
+            panel.prompt = "Allow and Send"
+            panel.directoryURL = fileURL.deletingLastPathComponent()
+            panel.nameFieldStringValue = fileURL.lastPathComponent
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = true
+            panel.allowsMultipleSelection = false
+            guard await panel.begin() == .OK, let selectedURL = panel.url else {
+                throw AppLinkError.invalid("File not sent: access was not granted.")
+            }
+            guard selectedURL.standardizedFileURL == fileURL.standardizedFileURL else {
+                throw AppLinkError.invalid("File not sent: select the file specified in the link.")
+            }
+            readableURL = selectedURL
+        }
+        let scoped = readableURL.startAccessingSecurityScopedResource()
+        defer { if scoped { readableURL.stopAccessingSecurityScopedResource() } }
+        if isCollection {
+            await ClipboardManager.shared.sendClipboardContent(.fileCollection(readableURL, []))
+        } else {
+            await ClipboardManager.shared.sendClipboardContent(.file(readableURL))
+        }
+    }
+
 }
 
 // Global variables for the app
@@ -128,8 +153,6 @@ struct ClipboardPortalApp: App {
                     titleVisibilityThreshold: 300,
                     alwaysOnTopEnabled: settingsStore.settingsData.alwaysOnTopEnabled
                 ))
-                .task { await UserStore.shared.load() } // Load user data
-                .task { await SettingsStore.shared.load() } // Load settings
                 .task(id: userStore.user?.id) { // Start new clipboard update check connection for new user
                     ClipboardManager.shared.connectForUpdates()
                 }
@@ -143,13 +166,16 @@ struct ClipboardPortalApp: App {
                 .gesture(WindowDragGesture())
              */
         }
-        .handlesExternalEvents(matching: []) // No new window when opening custom URL scheme clipboardportal://something
+        .handlesExternalEvents(matching: ["paste", "recover"]) // Route links to the transfer window.
         .defaultSize(width: 400, height: 260)
         .windowResizability(.contentSize)
         Window("More Settings", id: "more-settings") {
             MoreSettingsView()
                 .padding()
         }
+        .handlesExternalEvents(matching: [])
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
         .commands {
             SidebarCommands()

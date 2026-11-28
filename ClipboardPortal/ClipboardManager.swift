@@ -300,7 +300,11 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
     @Published var connecting: Bool = false // Whether the app is connecting to the server
     @Published var connected: Bool  = false // Whether the manager is connected to the server
     @Published var sending: Bool    = false // Whether clipboard contents are being sent right now
-    @Published var sendErrorMessage: String?    = nil // Error message when sending   the clipboard fails
+    @Published var sendErrorMessage: String? = nil {
+        didSet {
+            if let sendErrorMessage { TransferDiagnostics.record("send failed: \(sendErrorMessage)") }
+        }
+    }
     @Published var receiveErrorMessage: String? = nil // Error message when receiving the clipboard fails
     @Published var clipboardHistory: [ClipboardHistoryEntry] = [] // History of clipboard entries for the UI
     private var socket: WebSocket? // WebSocket connection to the server
@@ -312,7 +316,7 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
     struct ClipboardSendResponse: Decodable {} // Empty response from the server on send success
     @MainActor
     func sendClipboardContent(_ content: ClipboardContent) async { // data -> to send, textForm -> to display in history
-        print("Sending \(content)")
+        TransferDiagnostics.record("send requested type=\(content.typeDescription)")
         if case let .file(fileURL) = content, self.isDirectory(fileURL) {
             await self.sendFileSystemItems([fileURL])
             return
@@ -331,6 +335,7 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
             return
         }
         let payloadByteCount = contentData.count
+        TransferDiagnostics.record("file/content read bytes=\(payloadByteCount)")
         guard let friend = try? await UserStore.shared.getOrAddFriend(userId: receiverId) else { // Automatically add people that we send our clipboard to as friends
             self.sendErrorMessage = "Could not find friend. Is the user ID in the settings correct?" // Show error if friend does not exist, e.g. if the user ID is wrong and therefore the public key was not found
             return
@@ -370,15 +375,18 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         do {
             let (responseData, response) = try await URLSession.shared.data(for: request)
             let httpResponse = response as! HTTPURLResponse
+            TransferDiagnostics.record("upload response HTTP=\(httpResponse.statusCode)")
             print("Status Code: \(httpResponse.statusCode)")
             if httpResponse.statusCode != 200 {
                 self.sendErrorMessage = (ServerRequestError.fromStatusCode(httpResponse.statusCode)).localizedDescription
+                return // Failed uploads must not appear in the sent history or counters.
             }
             let responseString = String(data: responseData, encoding: .utf8)!
             print("Response: \(responseString)")
             if case .confetti = content { return } // No history entry and no sound for confetti event transfer
             SettingsStore.shared.registerSentTransfer(byteCount: payloadByteCount)
             self.clipboardHistory.append(ClipboardHistoryEntry(content: content, received: false))
+            TransferDiagnostics.record("send confirmed historyCount=\(self.clipboardHistory.count)")
             Task { await playSoundEffect(.send) }
         } catch {
             print("Error: \(error.localizedDescription)")

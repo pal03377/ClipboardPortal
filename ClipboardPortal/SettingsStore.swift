@@ -80,11 +80,18 @@ class SettingsStore: ObservableObject {
 
     // Load settings from storage
     func load() async {
-        let fileURL = try! Self.fileURL() // Get the filepath
-        let data = try? Data(contentsOf: fileURL) // Read user data from file
-        guard let data else { return } // No load possible because nothing saved yet
-        guard let settingsData = try? JSONDecoder().decode(SettingsData.self, from: data) else { return } // Decode string from JSON
-        self.settingsData = settingsData
+        do {
+            let fileURL = try Self.fileURL()
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                TransferDiagnostics.record("settings file missing")
+                return
+            }
+            let data = try Data(contentsOf: fileURL)
+            self.settingsData = try JSONDecoder().decode(SettingsData.self, from: data)
+            TransferDiagnostics.record("settings loaded receiverConfigured=\(!settingsData.receiverId.isEmpty)")
+        } catch {
+            TransferDiagnostics.record("settings load failed: \(error)")
+        }
     }
 
     // Helper function to save the receiver ID locally

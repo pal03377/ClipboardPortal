@@ -108,6 +108,16 @@ struct ContentView: View {
                 if clipboardManager.sending { ProgressView() } // Show loading spinner while sending clipboard contents
             }
             FriendRequestView()
+            if let error = clipboardManager.sendErrorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("send-error")
+                if settingsStore.settingsData.receiverId.isEmpty {
+                    Button("Set recipient") { isSettingsOpen = true }
+                }
+            }
             if size.height >= 260 {
                 ClipboardHistoryListView(history: clipboardManager.clipboardHistory) { clipboardContent in
                     // (Re-)Send entry content

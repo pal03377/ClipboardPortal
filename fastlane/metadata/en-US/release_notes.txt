@@ -1,1 +1,5 @@
+Drag a screenshot straight from the floating macOS thumbnail into Clipboard Portal to send it to your recipient.
+
 File and folder transfers now preserve their original modification dates.
+
+App links now open the transfer window instead of settings and wait for your saved recipient to load. When a linked file needs access permission, you can grant it before sending. Failed uploads no longer appear as sent.

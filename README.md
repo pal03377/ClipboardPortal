@@ -35,5 +35,31 @@ Perfect for developers, designers, and anyone who values efficient file sharing 
 ## Technical Details
 The app is a native Swift + SwiftUI app. The server is written in Python using FastAPI.
 
+## App links
+
+Send text or a local file to the friend configured in Clipboard Portal:
+
+```sh
+open 'clipboardportal://paste?content=Hello%20world'
+open 'clipboardportal://paste?type=file&content=file%3A%2F%2F%2FUsers%2Fyou%2FDownloads%2Freport.pdf'
+```
+
+Percent-encode the entire file URL as the `content` query value, including any
+escapes already present in the file URL. Absolute file paths are also accepted.
+Links wait for saved user and recipient settings to load on a cold launch.
+
+macOS sandbox permissions still apply: a nested file URL does not grant file
+access. Files in Downloads can be sent directly. For other locations, Clipboard
+Portal asks you to select the linked file to grant access before sending it.
+Cancelling sends nothing. For unattended automation, place files in Downloads.
+Opening a link routes to the transfer window; More Settings opens only explicitly.
+
+Run the link and concurrent startup regression checks with:
+
+```sh
+swiftc ClipboardPortal/AppLink.swift tests/AppLinkTests.swift -o /tmp/clipboardportal-link-tests
+/tmp/clipboardportal-link-tests
+```
+
 # End to end encryption
 Do you want to inspect the inner workings of the end to end encryption? You can find the corresponding code here: https://github.com/pal03377/ClipboardPortal/blob/main/ClipboardPortal/Crypto.swift
