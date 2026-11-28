@@ -235,9 +235,10 @@ private struct MainWindowConfigurationView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            context.coordinator.configureWindow(for: view)
+        let coordinator = context.coordinator
+        let view = WindowAppearanceView()
+        view.onAppearanceChange = { [weak coordinator] view in
+            coordinator?.configureWindow(for: view)
         }
         return view
     }
@@ -250,11 +251,23 @@ private struct MainWindowConfigurationView: NSViewRepresentable {
         }
     }
 
+    private final class WindowAppearanceView: NSView {
+        var onAppearanceChange: ((NSView) -> Void)?
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                onAppearanceChange?(self)
+            }
+        }
+    }
+
     final class Coordinator {
         var titleVisibilityThreshold: CGFloat
         var alwaysOnTopEnabled: Bool
         private weak var configuredWindow: NSWindow?
-        private var resizeObserver: NSObjectProtocol?
+        private var windowObservers: [NSObjectProtocol] = []
 
         init(titleVisibilityThreshold: CGFloat, alwaysOnTopEnabled: Bool) {
             self.titleVisibilityThreshold = titleVisibilityThreshold
@@ -262,9 +275,7 @@ private struct MainWindowConfigurationView: NSViewRepresentable {
         }
 
         deinit {
-            if let resizeObserver {
-                NotificationCenter.default.removeObserver(resizeObserver)
-            }
+            windowObservers.forEach(NotificationCenter.default.removeObserver)
         }
 
         func configureWindow(for view: NSView) {
@@ -272,24 +283,47 @@ private struct MainWindowConfigurationView: NSViewRepresentable {
 
             if configuredWindow !== window {
                 configuredWindow = window
+                window.styleMask.insert(.fullSizeContentView)
                 window.standardWindowButton(.zoomButton)?.isEnabled = false
                 window.standardWindowButton(.zoomButton)?.isHidden = true
                 window.collectionBehavior.remove(.fullScreenPrimary)
 
-                if let resizeObserver {
-                    NotificationCenter.default.removeObserver(resizeObserver)
-                }
-                resizeObserver = NotificationCenter.default.addObserver(
+                windowObservers.forEach(NotificationCenter.default.removeObserver)
+                let resizeObserver = NotificationCenter.default.addObserver(
                     forName: NSWindow.didResizeNotification,
                     object: window,
                     queue: .main
-                ) { [weak self] _ in
+                ) { [weak self, weak window] _ in
+                    guard let window else { return }
                     self?.updateTitleVisibility(for: window)
                 }
+                let focusObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self, weak window] _ in
+                    // Reapply the appearance after SwiftUI updates the inactive title bar.
+                    DispatchQueue.main.async {
+                        guard let window, self?.configuredWindow === window else { return }
+                        self?.updateTitlebarAppearance(for: window)
+                    }
+                }
+                windowObservers = [resizeObserver, focusObserver]
             }
 
+            updateTitlebarAppearance(for: window)
             updateTitleVisibility(for: window)
             updateAlwaysOnTop(for: window)
+        }
+
+        private func updateTitlebarAppearance(for window: NSWindow) {
+            // Hiding the background through SwiftUI can shift the window when dragging between displays.
+            if !window.titlebarAppearsTransparent {
+                window.titlebarAppearsTransparent = true
+            }
+            if window.titlebarSeparatorStyle != .none {
+                window.titlebarSeparatorStyle = .none
+            }
         }
 
         private func updateTitleVisibility(for window: NSWindow) {
