@@ -17,6 +17,7 @@ import KeyboardShortcuts
 
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
+    private var temporaryFileCleanupTimer: Timer?
     private lazy var startup = AppStartup {
         await SettingsStore.shared.load()
         await UserStore.shared.load()
@@ -24,6 +25,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         TransferDiagnostics.record("app launched build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown")")
+        ClipboardManager.shared.cleanTemporaryFiles()
+        let cleanupTimer = Timer(timeInterval: 60 * 60, repeats: true) { _ in
+            Task { @MainActor in ClipboardManager.shared.cleanTemporaryFiles() }
+        }
+        cleanupTimer.tolerance = 5 * 60
+        RunLoop.main.add(cleanupTimer, forMode: .common)
+        temporaryFileCleanupTimer = cleanupTimer
         Task { await startup.waitUntilReady() }
         // Handle global shortcut for pasting
         KeyboardShortcuts.onKeyDown(for: .sendToFriend) {
@@ -53,6 +61,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     public func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false // Disable tabs window tabs
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        temporaryFileCleanupTimer?.invalidate()
+        ClipboardManager.shared.cleanTemporaryFiles(keepingHistory: false)
     }
 
     @MainActor
@@ -198,7 +211,7 @@ struct ClipboardPortalApp: App {
                     }
                 } label: { Text("Reset user") }
                 Button {
-                    ClipboardManager.shared.clipboardHistory = []
+                    ClipboardManager.shared.clearHistory()
                 } label: { Text("Clear history") }
             }
         }

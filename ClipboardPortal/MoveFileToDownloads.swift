@@ -1,22 +1,29 @@
 import Foundation
 
-/// Helper function to move a file to the user's Downloads directory without overwriting a file. Returns URL to new path.
-/// Might change the filename to make it unique.
-func moveFileToDownloadsFolder(fileURL: URL, preferredFilename: String) throws -> URL {
-    // Choose destination that does not exist
-    let downloadsDirectory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-    let destinationURL = downloadsDirectory.appendingPathComponent(preferredFilename)
-    var counter = 1
-    var uniqueDestinationURL = destinationURL // URL to unique destination path e.g. "myfile-2.txt" or "myfile-3.txt"
-    while FileManager.default.fileExists(atPath: uniqueDestinationURL.path) { // Make filename unique e.g. "myfile.txt" -> "myfile-2.txt" or "myfile-3.txt"
-        counter += 1
-        uniqueDestinationURL = destinationURL.deletingLastPathComponent().appendingPathComponent("\(destinationURL.deletingPathExtension().lastPathComponent)-\(counter).\(destinationURL.pathExtension)")
+/// Moves a prepared file into Downloads without overwriting an existing item.
+func moveFileToDownloadsFolder(fileURL: URL, preferredFilename: String, downloadsDirectory: URL = .downloadsDirectory) throws -> URL {
+    guard !preferredFilename.isEmpty, preferredFilename != ".", preferredFilename != "..",
+          !preferredFilename.contains("/"), !preferredFilename.contains("\0") else {
+        throw CocoaError(.fileWriteInvalidFileName)
     }
-    // Save the file to the Downloads folder
-    do {
-        try FileManager.default.moveItem(at: fileURL, to: uniqueDestinationURL)
-    } catch { return fileURL } // Keep original (maybe temp) file URL when file moving fails
-    return uniqueDestinationURL
+
+    let fileManager = FileManager.default
+    let destination = downloadsDirectory.appendingPathComponent(preferredFilename)
+    let base = destination.deletingPathExtension().lastPathComponent
+    let ext = destination.pathExtension
+    var candidate = destination
+    var suffix = 2
+    while true {
+        do {
+            try fileManager.moveItem(at: fileURL, to: candidate)
+            return candidate
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            // Handle collisions at move time, including files created by other processes.
+            let filename = ext.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(ext)"
+            candidate = downloadsDirectory.appendingPathComponent(filename)
+            suffix += 1
+        }
+    }
 }
 
 /// Timestamps travel in encrypted metadata because ZIP timestamps have limited precision.

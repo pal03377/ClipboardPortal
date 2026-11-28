@@ -7,6 +7,7 @@ import ZIPFoundation
 enum ClipboardManagerError {
     case encryptedMetadataEncoding
     case contentsFromStranger
+    case invalidReceivedContent
     case archiveCreationFailed
     case archiveExtractionFailed
 }
@@ -77,6 +78,7 @@ extension ClipboardManagerError: LocalizedError { // Nice error messages
         switch self {
         case .encryptedMetadataEncoding: "Clipboard metadata broken. Update the app."
         case .contentsFromStranger: "Received clipboard contents from a stranger. Add them as a friend first."
+        case .invalidReceivedContent: "The received clipboard contents are incomplete or invalid."
         case .archiveCreationFailed: "Could not package files for sending."
         case .archiveExtractionFailed: "Could not unpack the received files."
         }
@@ -90,6 +92,13 @@ enum ClipboardContent: Equatable, Hashable, CustomStringConvertible {
     case fileCollection(URL, [String], modificationDates: [String: Date] = [:]) // ZIP used for transferring multiple files/folders
     case confetti // For showing confetti in the Confetti Magic app
     case mediaCommand(MediaCommand)
+
+    var fileURL: URL? {
+        switch self {
+        case .file(let url), .fileCollection(let url, _, _): url
+        default: nil
+        }
+    }
     
     // String representation of content for UI. Use pattern matching for getting the text or URL.
     var description: String {
@@ -306,16 +315,44 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         }
     }
     @Published var receiveErrorMessage: String? = nil // Error message when receiving the clipboard fails
-    @Published var clipboardHistory: [ClipboardHistoryEntry] = [] // History of clipboard entries for the UI
+    @Published private(set) var clipboardHistory: [ClipboardHistoryEntry] = [] // History of clipboard entries for the UI
+    @MainActor private lazy var temporaryFiles = TransferTemporaryFiles()
+    private let receiveSession = URLSession(configuration: .ephemeral)
     private var socket: WebSocket? // WebSocket connection to the server
     private var pingTimer: Timer? // Periodic timer to ping server to keep connection alive
     private var pongReceived = false // Whether the last pong (ping answer) was received to check if the connection is still alive and maybe reconnect
+
+    @MainActor
+    func createTemporaryWorkspace() throws -> TransferTemporaryFiles.Access {
+        try temporaryFiles.createWorkspace()
+    }
+
+    @MainActor
+    func finishTemporaryWorkspace(_ access: TransferTemporaryFiles.Access) {
+        if temporaryFiles.endAccess(access) { cleanTemporaryFiles() }
+    }
+
+    @MainActor
+    func cleanTemporaryFiles(keepingHistory: Bool = true) {
+        let files = keepingHistory ? clipboardHistory.compactMap(\.content.fileURL) : []
+        temporaryFiles.clean(retaining: files)
+    }
+
+    @MainActor
+    func clearHistory() {
+        clipboardHistory = []
+        cleanTemporaryFiles()
+    }
 
     // ### Send ###
     /// Send specific clipboard content to the friend. Used with a parameter to enable re-sending clipboard contents from the history.
     struct ClipboardSendResponse: Decodable {} // Empty response from the server on send success
     @MainActor
     func sendClipboardContent(_ content: ClipboardContent) async { // data -> to send, textForm -> to display in history
+        let access = content.fileURL.flatMap { temporaryFiles.retainWorkspace(containing: $0) }
+        defer {
+            if let access { finishTemporaryWorkspace(access) }
+        }
         TransferDiagnostics.record("send requested type=\(content.typeDescription)")
         if case let .file(fileURL) = content, self.isDirectory(fileURL) {
             await self.sendFileSystemItems([fileURL])
@@ -422,7 +459,9 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
             return
         }
         do {
-            let (archiveURL, modificationDates) = try self.createTransferArchive(for: urls)
+            let workspace = try createTemporaryWorkspace()
+            defer { finishTemporaryWorkspace(workspace) }
+            let (archiveURL, modificationDates) = try self.createTransferArchive(for: urls, in: workspace.directory)
             let sentNames = urls.map(\.lastPathComponent)
             await self.sendClipboardContent(.fileCollection(archiveURL, sentNames, modificationDates: modificationDates))
         } catch {
@@ -435,38 +474,30 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     }
 
-    private func createTransferArchive(for urls: [URL]) throws -> (URL, [String: Date]) {
+    @MainActor
+    private func createTransferArchive(for urls: [URL], in workspace: URL) throws -> (URL, [String: Date]) {
         let fileManager = FileManager.default
         if urls.count == 1, let directoryURL = urls.first {
             let archiveName = directoryURL.lastPathComponent + ".zip"
-            let archiveURL = self.makeUniqueURL(in: fileManager.temporaryDirectory, preferredFilename: archiveName)
+            let archiveURL = workspace.appendingPathComponent(archiveName)
             let dates = try TransferModificationDates.capture(at: directoryURL)
             try fileManager.zipItem(at: directoryURL, to: archiveURL, shouldKeepParent: true)
             return (archiveURL, dates)
         }
 
-        let stagingDirectory = fileManager.temporaryDirectory.appendingPathComponent("ClipboardPortal-Bundle-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: stagingDirectory) }
+        let staging = try createTemporaryWorkspace()
+        defer { finishTemporaryWorkspace(staging) }
 
         var dates: [String: Date] = [:]
         for sourceURL in urls {
-            var targetURL = stagingDirectory.appendingPathComponent(sourceURL.lastPathComponent)
-            var counter = 2
-            while fileManager.fileExists(atPath: targetURL.path) {
-                let base = sourceURL.deletingPathExtension().lastPathComponent
-                let ext = sourceURL.pathExtension
-                let candidate = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
-                targetURL = stagingDirectory.appendingPathComponent(candidate)
-                counter += 1
-            }
+            let targetURL = self.makeUniqueURL(in: staging.directory, preferredFilename: sourceURL.lastPathComponent)
             // Capture before copying: creating children can change staged directory dates.
             dates.merge(try TransferModificationDates.capture(at: sourceURL, rootName: targetURL.lastPathComponent)) { _, new in new }
             try fileManager.copyItem(at: sourceURL, to: targetURL)
         }
 
-        let archiveURL = self.makeUniqueURL(in: fileManager.temporaryDirectory, preferredFilename: "ClipboardPortal-Bundle.zip")
-        try fileManager.zipItem(at: stagingDirectory, to: archiveURL, shouldKeepParent: false)
+        let archiveURL = workspace.appendingPathComponent("ClipboardPortal-Bundle.zip")
+        try fileManager.zipItem(at: staging.directory, to: archiveURL, shouldKeepParent: false)
         return (archiveURL, dates)
     }
 
@@ -628,66 +659,42 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         guard let contentMeta = contentMeta else { return } // Make Swift happy my declaring contentMeta as a constant
         let contentUrl = serverUrl.appendingPathComponent(user.id) // Download URL for clipboard content, e.g. https://clipboardportal.pschwind.de/12345678
         do {
-            let (location, _) = try await URLSession.shared.download(from: contentUrl)
-            do {
-                let encryptedData = try Data(contentsOf: location)
-                let data = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey) // Decrypt encrypted clipboard contents
-                // Check if the file is a text or a file
-                if contentMeta.type == .text, let text = String(data: data, encoding: .utf8) { // Text clipboard contents?
-                    print("Got text \(text)")
-                    SettingsStore.shared.registerReceivedTransfer(byteCount: data.count)
-                    await self.onReceivedClipboardContent(.text(text))
-                } else if contentMeta.type == .file { // File clipboard contents?
-                    print("Got file \(location)")
-                    try data.write(to: location) // Write decrypted contents into file
-                    do {
-                        // Move the temporary file into the Downloads folder
-                        let downloadFolderFileURL = try moveFileToDownloadsFolder(fileURL: location, preferredFilename: contentMeta.filename!)
-                        if let date = contentMeta.modificationDate {
-                            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: downloadFolderFileURL.path)
-                        }
-                        SettingsStore.shared.registerReceivedTransfer(byteCount: data.count)
-                        // Copy the file to the clipboard, update the history and send a notification
-                        await self.onReceivedClipboardContent(.file(downloadFolderFileURL))
-                    } catch {
-                        print(error)
-                        DispatchQueue.main.async { self.receiveErrorMessage = "Saving download failed: " + error.localizedDescription }
-                    }
-                } else if contentMeta.type == .fileCollection {
-                    print("Got file collection \(location)")
-                    try data.write(to: location)
-                    do {
-                        let archiveName = contentMeta.filename ?? "ClipboardPortal-Bundle.zip"
-                        let movedArchiveURL = try moveFileToDownloadsFolder(fileURL: location, preferredFilename: archiveName)
-                        let representativeURL = try self.extractTransferredCollectionToDownloads(at: movedArchiveURL, modificationDates: contentMeta.modificationDates ?? [:])
-                        SettingsStore.shared.registerReceivedTransfer(byteCount: data.count)
-                        await self.onReceivedClipboardContent(.fileCollection(representativeURL, contentMeta.filenames ?? []))
-                    } catch {
-                        print(error)
-                        DispatchQueue.main.async { self.receiveErrorMessage = "Unpacking download failed: " + error.localizedDescription }
-                    }
-                } else if contentMeta.type == .confetti {
-                    print("Got confetti")
-                    await self.onReceivedClipboardContent(.confetti)
-                } else if contentMeta.type == .mediaCommand, let mediaCommand = contentMeta.mediaCommand {
-                    print("Got media command \(mediaCommand)")
-                    guard mediaCommand.sendToOperatingSystem() else {
-                        self.receiveErrorMessage = "Allow Clipboard Portal in System Settings > Privacy & Security > Accessibility to use Media Controls."
-                        return
-                    }
-                    self.clipboardHistory.append(ClipboardHistoryEntry(content: .mediaCommand(mediaCommand), received: true))
-                } else {
-                    print("Unexpected server message meta type")
-                    DispatchQueue.main.async { self.receiveErrorMessage = "Unexpected server message meta type. Please update the app." }
-                }
-            } catch {
-                print("File handling or decryption error: \(error)")
-                DispatchQueue.main.async { self.receiveErrorMessage = error.localizedDescription }
+            let request = URLRequest(url: contentUrl, cachePolicy: .reloadIgnoringLocalCacheData)
+            let (encryptedData, response) = try await receiveSession.data(for: request)
+            guard let response = response as? HTTPURLResponse else { throw ServerRequestError.unknown }
+            guard (200...299).contains(response.statusCode) else {
+                throw ServerRequestError.fromStatusCode(response.statusCode)
             }
+
+            let data = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey)
+            let content: ClipboardContent
+            switch contentMeta.type {
+            case .text:
+                guard let text = String(data: data, encoding: .utf8) else { throw ClipboardManagerError.invalidReceivedContent }
+                content = .text(text)
+            case .file:
+                guard let filename = contentMeta.filename else { throw ClipboardManagerError.invalidReceivedContent }
+                let url = try saveReceivedFile(data, filename: filename, modificationDate: contentMeta.modificationDate)
+                content = .file(url)
+            case .fileCollection:
+                let url = try extractTransferredCollectionToDownloads(data, modificationDates: contentMeta.modificationDates ?? [:])
+                content = .fileCollection(url, contentMeta.filenames ?? [])
+            case .confetti:
+                await onReceivedClipboardContent(.confetti)
+                return
+            case .mediaCommand:
+                guard let mediaCommand = contentMeta.mediaCommand else { throw ClipboardManagerError.invalidReceivedContent }
+                guard mediaCommand.sendToOperatingSystem() else {
+                    self.receiveErrorMessage = "Allow Clipboard Portal in System Settings > Privacy & Security > Accessibility to use Media Controls."
+                    return
+                }
+                clipboardHistory.append(ClipboardHistoryEntry(content: .mediaCommand(mediaCommand), received: true))
+                return
+            }
+            SettingsStore.shared.registerReceivedTransfer(byteCount: data.count)
+            await onReceivedClipboardContent(content)
         } catch {
-            print("Download error: \(String(describing: error))")
-            self.receiveErrorMessage = error.localizedDescription
-            return
+            receiveErrorMessage = "Receiving clipboard contents failed: " + error.localizedDescription
         }
     }
     
@@ -716,28 +723,55 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         }
     }
 
-    private func extractTransferredCollectionToDownloads(at archiveURL: URL, modificationDates: [String: Date]) throws -> URL {
+    @MainActor
+    private func saveReceivedFile(_ data: Data, filename: String, modificationDate: Date?) throws -> URL {
+        let workspace = try createTemporaryWorkspace()
+        defer { finishTemporaryWorkspace(workspace) }
+
+        let file = workspace.directory.appendingPathComponent("received-file")
+        try data.write(to: file)
+        if let modificationDate {
+            try FileManager.default.setAttributes([.modificationDate: modificationDate], ofItemAtPath: file.path)
+        }
+        return try moveFileToDownloadsFolder(fileURL: file, preferredFilename: filename)
+    }
+
+    @MainActor
+    private func extractTransferredCollectionToDownloads(_ data: Data, modificationDates: [String: Date]) throws -> URL {
+        let workspace = try createTemporaryWorkspace()
+        defer { finishTemporaryWorkspace(workspace) }
+
         let fileManager = FileManager.default
-        let downloadsDirectory = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-        let extractionDirectory = fileManager.temporaryDirectory.appendingPathComponent("ClipboardPortal-Extract-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: extractionDirectory, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: extractionDirectory) }
+        let archiveURL = workspace.directory.appendingPathComponent("received.zip")
+        let extractionDirectory = workspace.directory.appendingPathComponent("Contents", isDirectory: true)
+        try data.write(to: archiveURL)
+        try fileManager.createDirectory(at: extractionDirectory, withIntermediateDirectories: false)
 
         try fileManager.unzipItem(at: archiveURL, to: extractionDirectory)
-        let extractedEntries = try fileManager.contentsOfDirectory(at: extractionDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let extractedEntries = try fileManager.contentsOfDirectory(at: extractionDirectory, includingPropertiesForKeys: nil)
         guard !extractedEntries.isEmpty else { throw ClipboardManagerError.archiveExtractionFailed }
 
-        var movedEntries: [URL] = []
         for entry in extractedEntries {
-            let destination = self.makeUniqueURL(in: downloadsDirectory, preferredFilename: entry.lastPathComponent)
-            try fileManager.moveItem(at: entry, to: destination)
-            // Restore after moving, using the archive name even if Downloads renamed the item.
-            try TransferModificationDates.restore(modificationDates, at: destination, rootName: entry.lastPathComponent)
-            movedEntries.append(destination)
+            try TransferModificationDates.restore(modificationDates, at: entry, rootName: entry.lastPathComponent)
         }
-        try? fileManager.removeItem(at: archiveURL)
-        guard let representativeURL = movedEntries.first else { throw ClipboardManagerError.archiveExtractionFailed }
-        return representativeURL
+
+        var movedEntries: [(source: URL, destination: URL)] = []
+        do {
+            for entry in extractedEntries {
+                let destination = try moveFileToDownloadsFolder(fileURL: entry, preferredFilename: entry.lastPathComponent)
+                movedEntries.append((entry, destination))
+            }
+        } catch {
+            for entry in movedEntries.reversed() {
+                do {
+                    try fileManager.moveItem(at: entry.destination, to: entry.source)
+                } catch {
+                    print("Could not roll back a partially saved transfer: \(error)")
+                }
+            }
+            throw error
+        }
+        return movedEntries[0].destination
     }
 
 

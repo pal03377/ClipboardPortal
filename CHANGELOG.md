@@ -1,8 +1,10 @@
 # Changelog
 
-## 1.14 (33)
+## 1.14 (34)
 
 - The window’s title bar now matches the rest of the window.
+- Clipboard Portal cleans up temporary transfer files and removes abandoned files after three days.
+- Received files are saved to Downloads. The app reports an error if saving fails.
 
 ## 1.13 (32)
 

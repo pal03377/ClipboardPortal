@@ -87,12 +87,12 @@ platform :mac do
     end
   end
 
-  desc "Update release notes and submit build 33 for automatic release after review"
+  desc "Update release notes and submit build 34 for automatic release after review"
   lane :submit do
     key = connect_key
     app = Spaceship::ConnectAPI::App.find("de.pschwind.ClipboardPortal")
     FastlaneCore::BuildWatcher.wait_for_build_processing_to_be_complete(
-      app_id: app.id, platform: "MAC_OS", app_version: "1.14", build_version: "33",
+      app_id: app.id, platform: "MAC_OS", app_version: "1.14", build_version: "34",
       poll_interval: 15, timeout_duration: 1200, return_spaceship_testflight_build: false
     )
     upload_to_app_store(
@@ -100,7 +100,7 @@ platform :mac do
       app_identifier: "de.pschwind.ClipboardPortal",
       platform: "osx",
       app_version: "1.14",
-      build_number: "33",
+      build_number: "34",
       metadata_path: "fastlane/metadata",
       app_rating_config_path: "fastlane/age-rating.json",
       skip_binary_upload: true,

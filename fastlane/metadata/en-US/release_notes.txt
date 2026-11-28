@@ -1,1 +1,3 @@
+Clipboard Portal now cleans up temporary transfer files and removes abandoned files after three days.
+Received files are saved to Downloads, and the app shows an error if saving fails.
 The window’s title bar now matches the rest of the window.

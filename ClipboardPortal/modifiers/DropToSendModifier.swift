@@ -68,18 +68,19 @@ private final class FileDropView: NSView {
 
         // All promises in one drag must share a destination. Keep the files in
         // temporary storage so the sent-history entry can be copied or resent.
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let manager = ClipboardManager.shared
+        let workspace: TransferTemporaryFiles.Access
         do {
-            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            workspace = try manager.createTemporaryWorkspace()
         } catch {
-            ClipboardManager.shared.sendErrorMessage = error.localizedDescription
+            manager.sendErrorMessage = error.localizedDescription
             return false
         }
 
         var pendingFiles = 0
         var receiveError: Error?
         for promise in promises {
-            promise.receivePromisedFiles(atDestination: destination, options: [:], operationQueue: .main) { url, error in
+            promise.receivePromisedFiles(atDestination: workspace.directory, options: [:], operationQueue: .main) { url, error in
                 if let error {
                     receiveError = error
                 } else {
@@ -88,10 +89,13 @@ private final class FileDropView: NSView {
                 pendingFiles -= 1
                 guard pendingFiles == 0 else { return }
                 if let receiveError {
-                    try? FileManager.default.removeItem(at: destination)
-                    ClipboardManager.shared.sendErrorMessage = receiveError.localizedDescription
+                    manager.finishTemporaryWorkspace(workspace)
+                    manager.sendErrorMessage = receiveError.localizedDescription
                 } else {
-                    Task { await ClipboardManager.shared.sendFileSystemItems(urls) }
+                    Task {
+                        defer { manager.finishTemporaryWorkspace(workspace) }
+                        await manager.sendFileSystemItems(urls)
+                    }
                 }
             }
             // Legacy promises can deliver several files. Names become available

@@ -10,6 +10,7 @@
 		CD0011223344556677889901 /* AppLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0011223344556677889902 /* AppLink.swift */; };
 		DA1CEF752E7C73F400EF4C69 /* ClipboardPortal.icon in Resources */ = {isa = PBXBuildFile; fileRef = DA1CEF742E7C73F400EF4C69 /* ClipboardPortal.icon */; };
 		DA3703742C601AC1004B326F /* MoveFileToDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3703732C601AC1004B326F /* MoveFileToDownloads.swift */; };
+		DA3703762C601AC1004B326F /* TransferTemporaryFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3703752C601AC1004B326F /* TransferTemporaryFiles.swift */; };
 		DA3703762C6070E1004B326F /* FriendRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3703752C6070E1004B326F /* FriendRequest.swift */; };
 		DA3703782C607258004B326F /* FriendRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3703772C607258004B326F /* FriendRequestView.swift */; };
 		DA4A24852C5F357D0032E3F0 /* SoundEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4A24842C5F357D0032E3F0 /* SoundEffects.swift */; };
@@ -59,6 +60,7 @@
 		CD0011223344556677889902 /* AppLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppLink.swift; path = ClipboardPortal/AppLink.swift; sourceTree = "<group>"; };
 		DA1CEF742E7C73F400EF4C69 /* ClipboardPortal.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = ClipboardPortal.icon; sourceTree = "<group>"; };
 		DA3703732C601AC1004B326F /* MoveFileToDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MoveFileToDownloads.swift; path = ClipboardPortal/MoveFileToDownloads.swift; sourceTree = "<group>"; };
+		DA3703752C601AC1004B326F /* TransferTemporaryFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransferTemporaryFiles.swift; path = ClipboardPortal/TransferTemporaryFiles.swift; sourceTree = "<group>"; };
 		DA3703752C6070E1004B326F /* FriendRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FriendRequest.swift; path = ClipboardPortal/FriendRequest.swift; sourceTree = "<group>"; };
 		DA3703772C607258004B326F /* FriendRequestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FriendRequestView.swift; path = ClipboardPortal/ui/FriendRequestView.swift; sourceTree = "<group>"; };
 		DA4A24842C5F357D0032E3F0 /* SoundEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundEffects.swift; sourceTree = "<group>"; };
@@ -169,6 +171,7 @@
 				DA99FF592C13471200769146 /* ClipboardManager.swift */,
 				DA3703772C607258004B326F /* FriendRequestView.swift */,
 				DA3703732C601AC1004B326F /* MoveFileToDownloads.swift */,
+				DA3703752C601AC1004B326F /* TransferTemporaryFiles.swift */,
 				DA99FF682C13471200769146 /* ServerRequest.swift */,
 				DA99FF572C13471200769146 /* LocalNotification.swift */,
 				DA6F61762C601298007C30FB /* Crypto.swift */,
@@ -304,6 +307,7 @@
 				DA99FF782C13471200769146 /* UserStore.swift in Sources */,
 				DA99FF6C2C13471200769146 /* LocalNotification.swift in Sources */,
 				DA3703742C601AC1004B326F /* MoveFileToDownloads.swift in Sources */,
+				DA3703762C601AC1004B326F /* TransferTemporaryFiles.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -448,7 +452,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 33;
+				CURRENT_PROJECT_VERSION = 34;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_APP_SANDBOX = YES;
@@ -490,7 +494,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 33;
+				CURRENT_PROJECT_VERSION = 34;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_APP_SANDBOX = YES;
