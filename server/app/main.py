@@ -64,7 +64,7 @@ class ClipboardContentSendMetadata(BaseModel):
     encryptedContentMetadataBase64: str # Encrypted metadata including content type and filename to store as few unencrypted information as possible
 @app.post("/send/{receiver_id}")
 async def send_clipboard_content(receiver_id: str, meta: str = Form(...), file: UploadFile = File(...)) -> None:
-    try: meta = ClipboardContentSendMetadata.parse_raw(meta) # Parse metadata for clipboard content
+    try: meta = ClipboardContentSendMetadata.model_validate_json(meta) # Parse metadata for clipboard content
     except ValidationError: raise HTTPException(status_code=422, detail="Invalid metadata")
     if not is_valid_user_id(receiver_id): raise HTTPException(status_code=404, detail="User not found")
     user_data_file = get_user_data_file(receiver_id) # Get file path for user data, e.g. "./data/12345678" or None (user does not exist)
@@ -75,7 +75,7 @@ async def send_clipboard_content(receiver_id: str, meta: str = Form(...), file: 
     # Save metadata for the receiver including the filename for correct filename when downloading. Save metadata last because the send event fires as soon as this file is updated.
     logger.info("Saving metadata for user %s", receiver_id)
     with open(user_data_file + ".meta", "w") as f: # Save metadata file next to user data file
-        json.dump(meta.dict(), f)
+        json.dump(meta.model_dump(), f)
     os.utime(user_data_file + ".meta", None) # Touch metadata file for change detection below
 
 
@@ -96,7 +96,7 @@ async def detect_clipboard_content(websocket: WebSocket):
     user_data_file = get_user_data_file(connect_message["id"]) # Get file path for content, e.g. "./data/12345678"
     if user_data_file is None: # Abort if user data file does not exist (wrong user ID)
         logger.info("User not found %s", user_data_file)
-        await websocket.send_text(json.dumps(WebsocketServerMessage(event="forbidden", meta=None, publicKeyBase64 = None).dict())) # Send "forbidden" event to client
+        await websocket.send_text(WebsocketServerMessage(event="forbidden", meta=None, publicKeyBase64=None).model_dump_json()) # Send "forbidden" event to client
         await websocket.close() # Close WebSocket connection so that app notices error
         return
     meta_data_file = user_data_file + ".meta"                  # Get file path for meta data, e.g. "./data/12345678.meta"
@@ -110,11 +110,11 @@ async def detect_clipboard_content(websocket: WebSocket):
                 logger.info("Sending new clipboard content metadata")
                 with open(meta_data_file, "r") as f: metadata = f.read() # Read metadata file for clipboard content, e.g. '{"senderId": "12345678", "type": "text", "filename": null}'
                 with open(user_data_file + ".publickey", "r") as f: public_key_base64 = f.read() # Read public key for quick access on the client without another request
-                await websocket.send_text(json.dumps(WebsocketServerMessage( # Send new clipboard event to client
+                await websocket.send_text(WebsocketServerMessage( # Send new clipboard event to client
                     event="new",
-                    meta=ClipboardContentSendMetadata.parse_raw(metadata),
+                    meta=ClipboardContentSendMetadata.model_validate_json(metadata),
                     publicKeyBase64=public_key_base64
-                ).dict()))
+                ).model_dump_json())
         except WebSocketDisconnect: print("WebSocket disconnected")
     asyncio.ensure_future(watch_files()) # Start watching files in background so that a uvicorn reload can stop file watching
     try: await websocket.receive_text() # Wait for client to keep connection alive while watching files in the background

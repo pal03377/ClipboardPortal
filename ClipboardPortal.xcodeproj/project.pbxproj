@@ -552,7 +552,7 @@
 			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.0.1;
+				minimumVersion = 3.1.0;
 			};
 		};
 		DA84EF9D2C574204005A2A26 /* XCRemoteSwiftPackageReference "Starscream" */ = {
@@ -568,7 +568,7 @@
 			repositoryURL = "https://github.com/weichsel/ZIPFoundation";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.9.19;
+				minimumVersion = 0.9.21;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
