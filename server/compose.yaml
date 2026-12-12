@@ -12,3 +12,6 @@ services:
     volumes:
       - ./app:/code/app
       - ./data:/code/data
+      - clipboard-private:/code/private
+volumes:
+  clipboard-private:

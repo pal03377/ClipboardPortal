@@ -1,11 +1,13 @@
 import AVFoundation
 
 enum SoundEffects {
+    case error
     case send
     case receive
     
     var audioFileName: String {
         switch self {
+        case .error: "error.mp3"
         case .send: "send.mp3"
         case .receive: "receive.mp3"
         }
@@ -19,7 +21,8 @@ enum SoundEffects {
 var soundEffectPlayers: Dictionary<SoundEffects, AVAudioPlayer> = [:]
 @MainActor
 func playSoundEffect(_ effect: SoundEffects) async {
-    guard (effect == .receive && SettingsStore.shared.settingsData.receiveSoundEnabled) ||
+    guard (effect == .error && SettingsStore.shared.settingsData.errorSoundEnabled) ||
+          (effect == .receive && SettingsStore.shared.settingsData.receiveSoundEnabled) ||
           (effect == .send    && SettingsStore.shared.settingsData.sendSoundEnabled) else { return } // Abort if sound is not enabled
     print("Sound effect \(effect)")
     if soundEffectPlayers[effect] == nil { // Audio player needs to be initialized?
@@ -33,5 +36,6 @@ func playSoundEffect(_ effect: SoundEffects) async {
         }
         soundEffectPlayers[effect] = player // Init audio player
     }
-    soundEffectPlayers[effect]!.play()
+    soundEffectPlayers[effect]?.currentTime = 0
+    soundEffectPlayers[effect]?.play()
 }

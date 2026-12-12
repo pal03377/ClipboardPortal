@@ -1,3 +1,4 @@
-Clipboard Portal now cleans up temporary transfer files and removes abandoned files after three days.
-Received files are saved to Downloads, and the app shows an error if saving fails.
-The window’s title bar now matches the rest of the window.
+Update Clipboard Portal on both Macs to keep sharing. Earlier versions cannot connect to the new server.
+
+The status dot shows when your friend is online. The send sound now plays only after the other Mac confirms delivery. If a transfer fails, you’ll see an error and hear an optional alert.
+Quick consecutive transfers arrive in order, and only confirmed friends can see your online status.

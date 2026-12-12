@@ -166,8 +166,11 @@ struct ClipboardPortalApp: App {
                     titleVisibilityThreshold: 300,
                     alwaysOnTopEnabled: settingsStore.settingsData.alwaysOnTopEnabled
                 ))
+                .task(id: settingsStore.settingsData.receiverId) {
+                    ClipboardManager.shared.connection.subscribe()
+                }
                 .task(id: userStore.user?.id) { // Start new clipboard update check connection for new user
-                    ClipboardManager.shared.connectForUpdates()
+                    ClipboardManager.shared.connection.connect()
                 }
             
             /* For later: Hide window and only show button
@@ -204,6 +207,7 @@ struct ClipboardPortalApp: App {
             CommandGroup(after: .newItem) {
                 Button {
                     Task {
+                        ClipboardManager.shared.connection.close()
                         await UserStore.shared.delete()
                         await UserStore.shared.load() // Reload user data
                         SettingsStore.shared.settingsData.receiverId = "" // Clear receiving user because that's less confusing

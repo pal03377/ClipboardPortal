@@ -15,8 +15,10 @@
 		DA3703782C607258004B326F /* FriendRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3703772C607258004B326F /* FriendRequestView.swift */; };
 		DA4A24852C5F357D0032E3F0 /* SoundEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4A24842C5F357D0032E3F0 /* SoundEffects.swift */; };
 		DA6F61772C601298007C30FB /* Crypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6F61762C601298007C30FB /* Crypto.swift */; };
+		CA873C34D1CC420A9069E5BB /* PortalConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA873C34D1CC420A9069E5BC /* PortalConnection.swift */; };
 		DA6F617A2C601335007C30FB /* receive.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = DA4A24882C5F381D0032E3F0 /* receive.mp3 */; };
 		DA6F617B2C601335007C30FB /* send.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = DA4A24872C5F381D0032E3F0 /* send.mp3 */; };
+		CA873C34D1CC420A9069E5BD /* error.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = CA873C34D1CC420A9069E5BE /* error.mp3 */; };
 		DA82955D2C1CAEDA00ADFA1E /* KeyboardShortcuts in Frameworks */ = {isa = PBXBuildFile; productRef = DA82955C2C1CAEDA00ADFA1E /* KeyboardShortcuts */; };
 		DA84EF932C572845005A2A26 /* ClipboardHistoryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA84EF8D2C572845005A2A26 /* ClipboardHistoryListView.swift */; };
 		DA84EF942C572845005A2A26 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA84EF902C572845005A2A26 /* SettingsView.swift */; };
@@ -65,8 +67,10 @@
 		DA3703772C607258004B326F /* FriendRequestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FriendRequestView.swift; path = ClipboardPortal/ui/FriendRequestView.swift; sourceTree = "<group>"; };
 		DA4A24842C5F357D0032E3F0 /* SoundEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundEffects.swift; sourceTree = "<group>"; };
 		DA4A24872C5F381D0032E3F0 /* send.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = send.mp3; sourceTree = "<group>"; };
+		CA873C34D1CC420A9069E5BE /* error.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = error.mp3; sourceTree = "<group>"; };
 		DA4A24882C5F381D0032E3F0 /* receive.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = receive.mp3; sourceTree = "<group>"; };
 		DA6F61762C601298007C30FB /* Crypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Crypto.swift; path = ClipboardPortal/Crypto.swift; sourceTree = "<group>"; };
+		CA873C34D1CC420A9069E5BC /* PortalConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PortalConnection.swift; path = ClipboardPortal/PortalConnection.swift; sourceTree = "<group>"; };
 		DA84EF862C572845005A2A26 /* CopyContentModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopyContentModifier.swift; sourceTree = "<group>"; };
 		DA84EF872C572845005A2A26 /* FocusEffectDisabledModifierMacOS14.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusEffectDisabledModifierMacOS14.swift; sourceTree = "<group>"; };
 		DA84EF882C572845005A2A26 /* KeyPressModifierMacOS14.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyPressModifierMacOS14.swift; sourceTree = "<group>"; };
@@ -116,6 +120,7 @@
 				DA4A24842C5F357D0032E3F0 /* SoundEffects.swift */,
 				DA4A24882C5F381D0032E3F0 /* receive.mp3 */,
 				DA4A24872C5F381D0032E3F0 /* send.mp3 */,
+				CA873C34D1CC420A9069E5BE /* error.mp3 */,
 			);
 			name = sound;
 			path = ClipboardPortal/sound;
@@ -175,6 +180,7 @@
 				DA99FF682C13471200769146 /* ServerRequest.swift */,
 				DA99FF572C13471200769146 /* LocalNotification.swift */,
 				DA6F61762C601298007C30FB /* Crypto.swift */,
+				CA873C34D1CC420A9069E5BC /* PortalConnection.swift */,
 				DA99FF642C13471200769146 /* UserStore.swift */,
 				DA99FF582C13471200769146 /* SettingsStore.swift */,
 				DA99FF622C13471200769146 /* Config.swift */,
@@ -270,6 +276,7 @@
 				DA6F617A2C601335007C30FB /* receive.mp3 in Resources */,
 				DA1CEF752E7C73F400EF4C69 /* ClipboardPortal.icon in Resources */,
 				DA6F617B2C601335007C30FB /* send.mp3 in Resources */,
+				CA873C34D1CC420A9069E5BD /* error.mp3 in Resources */,
 				DAFE18792C178BEF00360134 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -293,6 +300,7 @@
 				CD0011223344556677889901 /* AppLink.swift in Sources */,
 				DA84EF932C572845005A2A26 /* ClipboardHistoryListView.swift in Sources */,
 				DA6F61772C601298007C30FB /* Crypto.swift in Sources */,
+				CA873C34D1CC420A9069E5BB /* PortalConnection.swift in Sources */,
 				DA84EF942C572845005A2A26 /* SettingsView.swift in Sources */,
 				DA84EF952C572845005A2A26 /* KeyPressModifierMacOS14.swift in Sources */,
 				DA84EF962C572845005A2A26 /* CopyContentModifier.swift in Sources */,
@@ -452,7 +460,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_APP_SANDBOX = YES;
@@ -472,7 +480,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.14;
+				MARKETING_VERSION = 1.15;
 				PRODUCT_BUNDLE_IDENTIFIER = de.pschwind.ClipboardPortal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -494,7 +502,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_APP_SANDBOX = YES;
@@ -514,7 +522,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.14;
+				MARKETING_VERSION = 1.15;
 				PRODUCT_BUNDLE_IDENTIFIER = de.pschwind.ClipboardPortal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

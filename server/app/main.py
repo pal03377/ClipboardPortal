@@ -1,129 +1,272 @@
-from fastapi import FastAPI, Form, UploadFile, File, HTTPException, WebSocket
-from starlette.websockets import WebSocketDisconnect
-from pydantic import BaseModel, ValidationError
-from watchfiles import awatch # watchfiles for notifying client when new clipboard content is available
-
-import logging
-import json
-import sys
-import secrets
-import os
+"""One Uvicorn worker owns the active sockets and in-flight uploads."""
 import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+from uuid import UUID
 
-# - For each user, there is one file <user_id>: Contains the last clipboard content received by the user (just the file for files or "<some text>" for text content)
-# - Create user: Creates empty files in ./data/<user_id>, ./data/<user_id>.meta and writes public key to ./data/<user_id>.publickey for encryption
-# - Send clipboard content: Writes clipboard content to ./data/<user_id> and transmitted metadata to ./data/<user_id>.meta including the user's public key for quicker access
-# - Detect clipboard content: WebSocket endpoint that receives an initial message with {"id": "<user id>", "date": "2024-01-01T00:00:00Z"} then sends an event as soon as the file date is newer until the connection is broken
-# - Download clipboard content: Directly download the static file (does not involve the Python server)
-# - Decryption and verification of authenticity: Done on the client
-
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, WebSocket
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from starlette.websockets import WebSocketDisconnect
 
 app = FastAPI()
+data = Path(os.getenv("DATA_DIR", "data"))
+# Outside Caddy's static file root. Only authenticated users update their own grants.
+private = Path(os.getenv("PRIVATE_DIR", "private"))
+private.mkdir(exist_ok=True)
+HEARTBEAT_TIMEOUT = 12
 
-# Logger
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
-stream_handler = logging.StreamHandler(sys.stdout)
-log_formatter = logging.Formatter("%(asctime)s [%(processName)s: %(process)d] [%(levelname)s] %(name)s: %(message)s")
-stream_handler.setFormatter(log_formatter)
-logger.addHandler(stream_handler)
-logger.info("Starting server")
 
-data_dir = os.environ.get("DATA_DIR", "data")
+def valid(uid):
+    return isinstance(uid, str) and re.fullmatch("[0-9]{8}", uid) is not None
 
-# Route to check that server works
+
+def key_for(uid):
+    if not valid(uid):
+        raise ValueError("Invalid user")
+    return (data / f"{uid}.publickey").read_text().strip()
+
+
+def public_key(encoded):
+    key = X25519PublicKey.from_public_bytes(base64.b64decode(encoded, validate=True))
+    # Reject low order points.
+    X25519PrivateKey.generate().exchange(key)
+    return key
+
+
 @app.get("/")
 async def root():
     return {"message": "clipboardportal"}
 
-# Create user: POST /users {"publicKeyBase64": "..."} -> {"id": "12345678"}
-class UserCreateRequest(BaseModel):
-    publicKeyBase64: str # Base64 of the user's public key
-class UserCreateResponse(BaseModel):
-    id: str # 8-digit user id, e.g. "12345678"
-def get_user_data_file(user_id): # Get file path for user data, e.g. "./data/12345678" or None (user does not exist)
-    user_data_file_path = os.path.join(data_dir, user_id) # Get file path for user data, e.g. "./data/12345678"
-    if not os.path.exists(user_data_file_path): return None # Return None if user does not exist
-    return user_data_file_path # Return file path for user data
+
+class Registration(BaseModel):
+    publicKeyBase64: str = Field(max_length=44)
+
+
 @app.post("/users")
-async def create_user(create_request: UserCreateRequest) -> UserCreateResponse:
-    user_id = None
-    while user_id is None or get_user_data_file(user_id) is not None: # Generate new user id until it is unique
-        user_id = str(secrets.choice(range(0, 99999999))).zfill(8) # Create 8-digit user id, e.g. 12345678
-    open(f"{data_dir}/{user_id}",      "w").close() # Create empty file for clipboard content, e.g. ./data/12345678
-    open(f"{data_dir}/{user_id}.meta", "w").close() # Init metadata file next to the content file for change detection
-    with open(f"{data_dir}/{user_id}.publickey", "w") as f: f.write(create_request.publicKeyBase64) # Save public key
-    return UserCreateResponse(id=user_id) # Return user id for the app, e.g. {"id": "12345678"}
-
-
-# Send clipboard to another user: POST /send {"receiverId": "12345678"} with file upload -> empty response
-def is_valid_user_id(user_id): return user_id.isdigit() and len(user_id) == 8 # Check if user id is valid for security, e.g. "12345678"
-# Clipboard content metadata for sending
-class ClipboardContentSendMetadata(BaseModel):
-    senderId: str # 8-digit user id, e.g. "12345678"
-    encryptedContentMetadataBase64: str # Encrypted metadata including content type and filename to store as few unencrypted information as possible
-@app.post("/send/{receiver_id}")
-async def send_clipboard_content(receiver_id: str, meta: str = Form(...), file: UploadFile = File(...)) -> None:
-    try: meta = ClipboardContentSendMetadata.model_validate_json(meta) # Parse metadata for clipboard content
-    except ValidationError: raise HTTPException(status_code=422, detail="Invalid metadata")
-    if not is_valid_user_id(receiver_id): raise HTTPException(status_code=404, detail="User not found")
-    user_data_file = get_user_data_file(receiver_id) # Get file path for user data, e.g. "./data/12345678" or None (user does not exist)
-    if user_data_file is None: raise HTTPException(status_code=404, detail="User not found")
-    # Save uploaded file to ./data/<receiver_id>
-    logger.info("Saving file for user %s", receiver_id)
-    with open(user_data_file, "wb") as f: f.write(await file.read()) # Save uploaded file to user data file
-    # Save metadata for the receiver including the filename for correct filename when downloading. Save metadata last because the send event fires as soon as this file is updated.
-    logger.info("Saving metadata for user %s", receiver_id)
-    with open(user_data_file + ".meta", "w") as f: # Save metadata file next to user data file
-        json.dump(meta.model_dump(), f)
-    os.utime(user_data_file + ".meta", None) # Touch metadata file for change detection below
-
-
-# Detect clipboard changes for current user: WebSocket /ws {"id": "12345678"} -> Get message with ClipboardContentReceiveMetadata when clipboard content changes
-class WebsocketServerMessage(BaseModel):
-    event: str # Event type, e.g. "new" or "forbidden"
-    meta: ClipboardContentSendMetadata | None # Clipboard content metadata or None
-    publicKeyBase64: str | None # Public key (for saving a request on the client to get it) or None
-@app.websocket("/ws")
-async def detect_clipboard_content(websocket: WebSocket):
-    logger.info("Waiting for WS accept...")
-    await websocket.accept() # Accept WebSocket connection
+async def register(user: Registration):
     try:
-        logger.info("Waiting for initial connect message...")
-        connect_message = await websocket.receive_json() # Receive connection message from client, e.g. {"id": "12345678"}
-    except WebSocketDisconnect: return # No error if client disconnects before sending the initial connection message
-    logger.info("Received connect message %s", connect_message)
-    user_data_file = get_user_data_file(connect_message["id"]) # Get file path for content, e.g. "./data/12345678"
-    if user_data_file is None: # Abort if user data file does not exist (wrong user ID)
-        logger.info("User not found %s", user_data_file)
-        await websocket.send_text(WebsocketServerMessage(event="forbidden", meta=None, publicKeyBase64=None).model_dump_json()) # Send "forbidden" event to client
-        await websocket.close() # Close WebSocket connection so that app notices error
-        return
-    meta_data_file = user_data_file + ".meta"                  # Get file path for meta data, e.g. "./data/12345678.meta"
-    logger.info("Authenticated! %s", connect_message["id"])
-    logger.info("Waiting for changes...")
-    watch_files_stop_event = asyncio.Event() # Event to stop watching files after WebSocket connection is closed
-    async def watch_files():
+        public_key(user.publicKeyBase64)
+    except ValueError:
+        raise HTTPException(422, "Invalid public key")
+    while True:
+        uid = f"{secrets.randbelow(100000000):08}"
         try:
-            async for _ in awatch(meta_data_file, stop_event=watch_files_stop_event): # On every file change
-                logger.info("Change for user %s", connect_message["id"])
-                logger.info("Sending new clipboard content metadata")
-                with open(meta_data_file, "r") as f: metadata = f.read() # Read metadata file for clipboard content, e.g. '{"senderId": "12345678", "type": "text", "filename": null}'
-                with open(user_data_file + ".publickey", "r") as f: public_key_base64 = f.read() # Read public key for quick access on the client without another request
-                await websocket.send_text(WebsocketServerMessage( # Send new clipboard event to client
-                    event="new",
-                    meta=ClipboardContentSendMetadata.model_validate_json(metadata),
-                    publicKeyBase64=public_key_base64
-                ).model_dump_json())
-        except WebSocketDisconnect: print("WebSocket disconnected")
-    asyncio.ensure_future(watch_files()) # Start watching files in background so that a uvicorn reload can stop file watching
-    try: await websocket.receive_text() # Wait for client to keep connection alive while watching files in the background
-    except WebSocketDisconnect:
-        watch_files_stop_event.set() # Stop watching files when client disconnects
-        return # No error if client disconnects or uvicorn reload closes the connection
-    raise Exception("Client sent a WebSocket message. This is not intended.")
+            with (data / f"{uid}.publickey").open("x") as f:
+                f.write(user.publicKeyBase64)
+            break
+        except FileExistsError:
+            continue
+    (data / f"{uid}.meta").touch()
+    return {"id": uid}
 
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+@app.get("/{uid}.publickey", response_class=PlainTextResponse)
+async def lookup(uid: str):
+    try:
+        return key_for(uid)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404)
+
+
+class Session:
+    def __init__(self, uid, ws):
+        self.uid, self.ws = uid, ws
+        self.token = secrets.token_urlsafe(32)
+        self.target = None
+        self.last_presence = None
+        self.lock = asyncio.Lock()
+
+    async def send(self, event, **fields):
+        async with self.lock:
+            await asyncio.wait_for(self.ws.send_json(dict(event=event, **fields)), 3)
+
+
+sessions: dict[str, Session] = {}
+tokens: dict[str, Session] = {}
+
+
+def authenticated(authorization):
+    session = tokens.get(authorization)
+    if not session:
+        raise HTTPException(401)
+    return session
+
+
+def allows(owner, viewer):
+    path = private / owner
+    return path.exists() and viewer in json.loads(path.read_text())
+
+
+def mutual(a, b):
+    return allows(a, b) and allows(b, a)
+
+
+async def presence(s):
+    target = s.target
+    if target:
+        status = ("online" if target in sessions else "offline") if mutual(s.uid, target) else "unavailable"
+        if s.last_presence != (target, status):
+            s.last_presence = (target, status)
+            await s.send("presence", target=target, status=status)
+
+
+async def refresh(uid):
+    watchers = [s for s in sessions.values() if s.target == uid or s.uid == uid]
+    await asyncio.gather(*(presence(s) for s in watchers), return_exceptions=True)
+
+
+class Transfer:
+    def __init__(self, sender, receiver, file):
+        self.sender, self.receiver, self.file = sender, receiver, file
+        self.result = asyncio.get_running_loop().create_future()
+        self.started = False
+
+
+pending: dict[str, Transfer] = {}
+
+
+def unregister(s):
+    tokens.pop("Bearer " + s.token, None)
+    if sessions.get(s.uid) is s:
+        del sessions[s.uid]
+    for transfer in pending.values():
+        if s in (transfer.sender, transfer.receiver) and not transfer.result.done():
+            transfer.result.set_result(None)
+
+
+async def read(ws):
+    message = await asyncio.wait_for(ws.receive_json(), HEARTBEAT_TIMEOUT)
+    if not isinstance(message, dict):
+        raise ValueError()
+    return message
+
+
+async def handle(s, msg):
+    event = msg.get("event")
+    if event == "heartbeat":
+        await s.send("alive")
+    elif event == "subscribe":
+        friends = msg.get("friends")
+        if not isinstance(friends, list) or not all(map(valid, friends)):
+            raise ValueError()
+        target = msg.get("target")
+        s.target = target if valid(target) else None
+        s.last_presence = None
+        path = private / s.uid
+        contents = json.dumps(sorted(set(friends)))
+        if not path.exists() or path.read_text() != contents:
+            temp = path.with_suffix(".tmp")
+            temp.write_text(contents)
+            temp.replace(path)
+            await refresh(s.uid)
+        else:
+            await presence(s)
+    elif event == "invite":
+        target = sessions.get(s.target)
+        if target and allows(s.uid, target.uid) and not allows(target.uid, s.uid):
+            await target.send("invite", senderId=s.uid)
+    elif event == "decline":
+        sender = sessions.get(msg.get("senderId"))
+        if sender and sender.target == s.uid and allows(sender.uid, s.uid):
+            await sender.send("declined", target=s.uid)
+    elif event == "receipt":
+        transfer = pending.get(msg.get("transferId"))
+        receipt = msg.get("receipt")
+        if (transfer and transfer.receiver is s and not transfer.result.done()
+                and isinstance(receipt, str) and 0 < len(receipt) <= 1024):
+            transfer.result.set_result(receipt)
+    else:
+        raise ValueError()
+
+
+@app.websocket("/ws")
+async def websocket(ws: WebSocket):
+    await ws.accept()
+    s = None
+    try:
+        uid = (await read(ws)).get("id")
+        key = public_key(key_for(uid))
+        ephemeral = X25519PrivateKey.generate()
+        challenge = ephemeral.public_key().public_bytes_raw()
+        await ws.send_json(dict(event="challenge", challenge=base64.b64encode(challenge).decode()))
+        proof = (await read(ws)).get("proof")
+        expected = hmac.digest(ephemeral.exchange(key), b"clipboard-login-v1:" + uid.encode() + challenge, hashlib.sha256)
+        if not isinstance(proof, str) or not hmac.compare_digest(base64.b64decode(proof, validate=True), expected):
+            raise ValueError()
+        old = sessions.get(uid)
+        if old:
+            unregister(old)
+        s = Session(uid, ws)
+        sessions[uid] = s
+        tokens["Bearer " + s.token] = s
+        await s.send("ready", token=s.token)
+        if old:
+            await old.ws.close(code=4001)
+        await refresh(uid)
+        while sessions.get(uid) is s:
+            msg = await read(ws)
+            if sessions.get(uid) is s:
+                await handle(s, msg)
+    except (WebSocketDisconnect, TimeoutError, OSError, ValueError, TypeError, KeyError):
+        pass
+    finally:
+        if s:
+            unregister(s)
+            await refresh(s.uid)
+        try:
+            await ws.close(code=1008)
+        except (RuntimeError, OSError, WebSocketDisconnect):
+            pass
+
+
+@app.post("/send/{receiver_id}")
+async def send(receiver_id: str, transferId: UUID = Form(), timeout: int = Form(30, ge=3, le=120), meta: str = Form(max_length=1048576),
+               file: UploadFile = File(), authorization: str = Header()):
+    sender = authenticated(authorization)
+    if not valid(receiver_id) or not mutual(sender.uid, receiver_id):
+        raise HTTPException(403)
+    receiver = sessions.get(receiver_id)
+    if not receiver:
+        raise HTTPException(409)
+    tid = str(transferId)
+    if tid in pending:
+        raise HTTPException(409)
+    # FastAPI owns this spooled temporary file until the request finishes.
+    transfer = pending[tid] = Transfer(sender, receiver, file)
+    try:
+        await receiver.send("new", transferId=tid, meta=dict(senderId=sender.uid, encryptedContentMetadataBase64=meta))
+        receipt = await asyncio.wait_for(transfer.result, timeout)
+        if not receipt:
+            raise HTTPException(410)
+        (data / f"{receiver_id}.meta").touch()
+        return {"receipt": receipt}
+    except (TimeoutError, WebSocketDisconnect, OSError, RuntimeError):
+        raise HTTPException(504)
+    finally:
+        pending.pop(tid, None)
+
+
+@app.get("/transfers/{tid}")
+async def download(tid: str, authorization: str = Header()):
+    receiver = authenticated(authorization)
+    transfer = pending.get(tid)
+    if not transfer or receiver is not transfer.receiver or transfer.started:
+        raise HTTPException(404)
+    transfer.started = True
+
+    async def chunks():
+        while pending.get(tid) is transfer:
+            chunk = await transfer.file.read(256 * 1024)
+            if not chunk:
+                break
+            yield chunk
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream")

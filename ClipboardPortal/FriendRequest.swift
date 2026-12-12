@@ -41,6 +41,7 @@ class FriendRequest: ObservableObject {
 
     /// Deny the current friend request
     func denyCurrentFriendRequest() {
+        if let requestingUserId { ClipboardManager.shared.connection.decline(requestingUserId) }
         self.reset()
     }
 }

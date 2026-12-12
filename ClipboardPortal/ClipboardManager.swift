@@ -1,7 +1,6 @@
 import Foundation
 import AppKit
 
-import Starscream // For WebSockets
 import ZIPFoundation
 
 enum ClipboardManagerError {
@@ -136,24 +135,18 @@ enum ClipboardContent: Equatable, Hashable, CustomStringConvertible {
     }
     
     // Copy to the computer clipboard
-    func copyToClipboard() {
-        // Prepare clipboard
+    @discardableResult func copyToClipboard() -> Bool {
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents() // Clear clipboard to only have the new content in there, even if before there was e.g. an image in there as well
-        // Write to clipboard
-        pasteboard.clearContents() // Clear old contents
         switch self {
         case .text(let text):
-            pasteboard.setString(text, forType: .string) // Copy as text
-            if let _ = URL(string: text) { // Text looks like URL? -> Copy as URL
-                pasteboard.setString(text, forType: .URL) // Copy as URL
-            }
-        case .file(let fileURL):
-            pasteboard.setString(fileURL.absoluteString, forType: .fileURL) // Copy as file URL e.g. for pasting in Finder or an image into an image editing app
-        case .fileCollection(let fileURL, _, _):
-            pasteboard.setString(fileURL.absoluteString, forType: .fileURL)
-        case .confetti: break // Cannot copy confetti event. This will never be executed anyway.
-        case .mediaCommand: break // Commands are executed directly on receive and never copied.
+            pasteboard.clearContents()
+            guard pasteboard.setString(text, forType: .string) else { return false }
+            if URL(string: text) != nil { pasteboard.setString(text, forType: .URL) }
+            return true
+        case .file(let url), .fileCollection(let url, _, _):
+            pasteboard.clearContents()
+            return pasteboard.setString(url.absoluteString, forType: .fileURL)
+        case .confetti, .mediaCommand: return false
         }
     }
 }
@@ -209,11 +202,11 @@ struct ClipboardContentSendMetadata: Codable {
         let mediaCommand: MediaCommand? // Media-key command for compatible receivers
         
         @MainActor
-        static func fromEncryptedMetadataBase64(_ encryptedBase64: String, senderId: String) throws -> Self {
+        static func fromEncryptedMetadataBase64(_ encryptedBase64: String, senderId: String, context: String) throws -> Self {
             guard let friend = UserStore.shared.getFriend(userId: senderId) else { throw ClipboardManagerError.contentsFromStranger }
             guard let encryptedData = Data(base64Encoded: encryptedBase64) else { throw ClipboardManagerError.encryptedMetadataEncoding }
             do {
-                let metadataJson = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey)
+                let metadataJson = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey, context: context)
                 return try JSONDecoder().decode(Self.self, from: metadataJson)
             } catch {
                 print(error)
@@ -222,21 +215,21 @@ struct ClipboardContentSendMetadata: Codable {
         }
         
         @MainActor
-        func toEncryptedMetadatabase64(receiverId: String) throws -> String {
-            guard let friend = UserStore.shared.getFriend(userId: receiverId) else { fatalError("Trying to encrypt metadata for a stranger. The user ID should already have been added before sending.") }
+        func toEncryptedMetadatabase64(receiverId: String, context: String) throws -> String {
+            guard let friend = UserStore.shared.getFriend(userId: receiverId) else { throw ClipboardManagerError.contentsFromStranger }
             let metadataJson = try JSONEncoder().encode(self)
-            return try encrypt(data: metadataJson, friendPublicKey: friend.publicKey).base64EncodedString()
+            return try encrypt(data: metadataJson, friendPublicKey: friend.publicKey, context: context).base64EncodedString()
         }
     }
     /// Decrypt the metadata about the content
     @MainActor
-    func getContentMeta() throws -> ContentMetadata {
-        return try .fromEncryptedMetadataBase64(self.encryptedContentMetadataBase64, senderId: self.senderId)
+    func getContentMeta(context: String) throws -> ContentMetadata {
+        return try .fromEncryptedMetadataBase64(self.encryptedContentMetadataBase64, senderId: self.senderId, context: context)
     }
 
     /// Create a metadata object with encrypted type and file metadata from a ClipboardContent object
     @MainActor
-    static func fromClipboardContent(_ content: ClipboardContent, receiverId: String) throws -> Self {
+    static func fromClipboardContent(_ content: ClipboardContent, receiverId: String, context: String) throws -> Self {
         let filename: String? = switch content { // Filename for sending
         case .file(let fileURL): fileURL.lastPathComponent // Filename e.g. "myfile.txt"
         case .fileCollection(let fileURL, _, _): fileURL.lastPathComponent
@@ -273,7 +266,7 @@ struct ClipboardContentSendMetadata: Codable {
                 modificationDate: modificationDate,
                 modificationDates: modificationDates,
                 mediaCommand: mediaCommand
-            ).toEncryptedMetadatabase64(receiverId: receiverId)
+            ).toEncryptedMetadatabase64(receiverId: receiverId, context: context)
         )
     }
 }
@@ -301,7 +294,15 @@ struct ClipboardManagerState: Sendable {
 }
 
 // Global manager to send and receive clipboard contents
-class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelegate to be able to receive WebSocket events from the server
+class ClipboardManager: ObservableObject {
+    static let offlineError = "Your friend is offline."
+    @Published var presence: Presence?
+    @Published var networkAvailable = true
+    @Published var connectionFailure: PortalStatus?
+    @MainActor lazy var connection = PortalConnection(manager: self)
+    // Keep rapid sends to the same Mac in order, even when downloads differ in size.
+    @MainActor private var sendTails: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+
     static let shared = ClipboardManager()
     
     @Published var state = ClipboardManagerState()
@@ -311,17 +312,16 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
     @Published var sending: Bool    = false // Whether clipboard contents are being sent right now
     @Published var sendErrorMessage: String? = nil {
         didSet {
-            if let sendErrorMessage { TransferDiagnostics.record("send failed: \(sendErrorMessage)") }
+            if let sendErrorMessage {
+                TransferDiagnostics.record("send failed: \(sendErrorMessage)")
+                Task { await playSoundEffect(.error) }
+            }
         }
     }
     @Published var receiveErrorMessage: String? = nil // Error message when receiving the clipboard fails
     @Published private(set) var clipboardHistory: [ClipboardHistoryEntry] = [] // History of clipboard entries for the UI
     @MainActor private lazy var temporaryFiles = TransferTemporaryFiles()
     private let receiveSession = URLSession(configuration: .ephemeral)
-    private var socket: WebSocket? // WebSocket connection to the server
-    private var pingTimer: Timer? // Periodic timer to ping server to keep connection alive
-    private var pongReceived = false // Whether the last pong (ping answer) was received to check if the connection is still alive and maybe reconnect
-
     @MainActor
     func createTemporaryWorkspace() throws -> TransferTemporaryFiles.Access {
         try temporaryFiles.createWorkspace()
@@ -346,7 +346,36 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
 
     // ### Send ###
     /// Send specific clipboard content to the friend. Used with a parameter to enable re-sending clipboard contents from the history.
-    struct ClipboardSendResponse: Decodable {} // Empty response from the server on send success
+    struct ClipboardSendResponse: Decodable { let receipt: Data }
+
+    @MainActor
+    private func readyToSend(to receiver: String) async -> Bool {
+        connection.connect()
+        connection.subscribe()
+        var invited = false
+        let start = ContinuousClock.now
+        while SettingsStore.shared.settingsData.receiverId == receiver {
+            switch presence {
+            case .online: return true
+            case .offline:
+                sendErrorMessage = Self.offlineError
+                return false
+            case .unavailable:
+                if !invited { connection.invite(); invited = true }
+                if connection.declined {
+                    sendErrorMessage = "Friend request declined."
+                    return false
+                }
+            case nil: break
+            }
+            if start.duration(to: .now) > .seconds(invited ? 60 : 2) { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if Task.isCancelled { return false }
+        }
+        sendErrorMessage = invited ? "Friend request not confirmed." : "Could not verify the connection."
+        return false
+    }
+
     @MainActor
     func sendClipboardContent(_ content: ClipboardContent) async { // data -> to send, textForm -> to display in history
         let access = content.fileURL.flatMap { temporaryFiles.retainWorkspace(containing: $0) }
@@ -367,42 +396,68 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
             self.sendErrorMessage = "No receiver configured. Go to settings." // Show error if there is no receiver yet. Update UI in main thread.
             return
         }
+        connection.subscribe()
+        guard presence != .offline else { sendErrorMessage = Self.offlineError; return }
         guard let contentData = content.data else {
-            self.sendErrorMessage = "Could not read data from clipboard." // Show error if reading data from clipboard failed, e.g. because of missing file. Update UI in main thread.
+            sendErrorMessage = "Could not read data from clipboard."
+            return
+        }
+        let previous = sendTails[receiverId]?.task
+        let id = UUID()
+        let account = UserStore.shared.user?.id
+        let task = Task { @MainActor in
+            await previous?.value
+            guard account != nil, account == UserStore.shared.user?.id,
+                  receiverId == SettingsStore.shared.settingsData.receiverId else {
+                sendErrorMessage = "The selected account or friend changed."
+                return
+            }
+            await deliver(content, data: contentData, to: receiverId, id: id.uuidString.lowercased())
+        }
+        sendTails[receiverId] = (id, task)
+        sending = true
+        sendErrorMessage = nil
+        await task.value
+        if sendTails[receiverId]?.id == id { sendTails[receiverId] = nil }
+        sending = !sendTails.isEmpty
+    }
+
+    @MainActor
+    private func deliver(_ content: ClipboardContent, data contentData: Data, to receiverId: String, id: String) async {
+        guard let friend = try? await UserStore.shared.getOrAddFriend(userId: receiverId) else {
+            sendErrorMessage = "Could not find friend. Check the user ID and your connection."
+            return
+        }
+        guard await readyToSend(to: receiverId) else { return }
+        guard let token = connection.token,
+              let sender = UserStore.shared.user?.id else {
+            sendErrorMessage = "Disconnected from the server."
             return
         }
         let payloadByteCount = contentData.count
-        TransferDiagnostics.record("file/content read bytes=\(payloadByteCount)")
-        guard let friend = try? await UserStore.shared.getOrAddFriend(userId: receiverId) else { // Automatically add people that we send our clipboard to as friends
-            self.sendErrorMessage = "Could not find friend. Is the user ID in the settings correct?" // Show error if friend does not exist, e.g. if the user ID is wrong and therefore the public key was not found
-            return
-        }
-        guard let _ = UserStore.shared.getFriend(userId: receiverId) else { fatalError("?") }
-        // Encode clipboard metadata for sending
-        guard let meta = try? ClipboardContentSendMetadata.fromClipboardContent(content, receiverId: SettingsStore.shared.settingsData.receiverId),
-              let metaJson = try? JSONEncoder().encode(meta) else {
-            self.sendErrorMessage = "Could not encode metadata for sending." // Show error. Update UI in main thread.
-            return
-        }
-        // Show sending status in UI
-        self.sending = true; self.sendErrorMessage = nil // Show loading spinner in UI. Update UI in main thread.
-        defer { self.sending = false } // Hide loading spinner when done. Update UI in main thread.
-        // Encrypt data
-        guard let encryptedData = try? encrypt(data: contentData, friendPublicKey: friend.publicKey) else {
-            self.sendErrorMessage = "Clipboard contents could not be encrypted." // Show error if encrypting fails
+        let context = "\(sender):\(receiverId):\(id)"
+        guard let meta = try? ClipboardContentSendMetadata.fromClipboardContent(content, receiverId: receiverId, context: "meta:" + context),
+              let encryptedData = try? encrypt(data: contentData, friendPublicKey: friend.publicKey, context: "data:" + context) else {
+            sendErrorMessage = "Clipboard contents could not be encrypted."
             return
         }
         // Send data to server
         let sendUrl = serverUrl.appendingPathComponent("send").appendingPathComponent(receiverId) // Send URL for clipboard content, e.g. https://clipboardportal.pschwind.de/send/87654321
         var request = URLRequest(url: sendUrl); request.httpMethod = "POST" // Create POST request
         let boundary = UUID().uuidString; request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type") // Create boundary for file upload
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let timeout: Int
+        switch content {
+        case .text, .confetti: timeout = 5
+        case .mediaCommand: timeout = 3
+        case .file, .fileCollection: timeout = min(115, 30 + payloadByteCount / 250_000)
+        }
+        request.timeoutInterval = TimeInterval(timeout + 10)
         var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"meta\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: application/json\r\n\r\n".data(using: .utf8)!)
-        body.append(metaJson) // Send metadata JSON string
-        body.append("\r\n".data(using: .utf8)!)
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        for (key, value) in [("transferId", id), ("timeout", String(timeout)), ("meta", meta.encryptedContentMetadataBase64)] {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"content\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
         body.append(encryptedData)
@@ -414,12 +469,28 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
             let httpResponse = response as! HTTPURLResponse
             TransferDiagnostics.record("upload response HTTP=\(httpResponse.statusCode)")
             print("Status Code: \(httpResponse.statusCode)")
-            if httpResponse.statusCode != 200 {
-                self.sendErrorMessage = (ServerRequestError.fromStatusCode(httpResponse.statusCode)).localizedDescription
-                return // Failed uploads must not appear in the sent history or counters.
+            guard httpResponse.statusCode == 200 else {
+                switch httpResponse.statusCode {
+                case 409: sendErrorMessage = Self.offlineError
+                case 410, 504: sendErrorMessage = "Delivery could not be confirmed."
+                default: sendErrorMessage = ServerRequestError.fromStatusCode(httpResponse.statusCode).localizedDescription
+                }
+                return
             }
-            let responseString = String(data: responseData, encoding: .utf8)!
-            print("Response: \(responseString)")
+            guard let reply = try? JSONDecoder().decode(ClipboardSendResponse.self, from: responseData),
+                  let data = try? decrypt(encryptedData: reply.receipt, friendPublicKey: friend.publicKey, context: "receipt:" + context),
+                  let result = String(data: data, encoding: .utf8) else {
+                sendErrorMessage = "Delivery could not be verified."
+                return
+            }
+            guard result == "ok" else {
+                switch result {
+                case "clipboard": sendErrorMessage = "Your friend couldn't update the clipboard."
+                case "permission": sendErrorMessage = "Your friend needs to enable media controls."
+                default: sendErrorMessage = "Your friend couldn't receive the content."
+                }
+                return
+            }
             if case .confetti = content { return } // No history entry and no sound for confetti event transfer
             SettingsStore.shared.registerSentTransfer(byteCount: payloadByteCount)
             self.clipboardHistory.append(ClipboardHistoryEntry(content: content, received: false))
@@ -449,6 +520,8 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
 
     @MainActor
     func sendFileSystemItems(_ fileURLs: [URL]) async {
+        connection.subscribe()
+        guard presence != .offline else { sendErrorMessage = Self.offlineError; return }
         let urls = fileURLs.filter { $0.isFileURL }
         guard !urls.isEmpty else {
             self.sendErrorMessage = "No files selected to send."
@@ -516,157 +589,34 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
     
     
     // ### Receive ###
-    /// Start websocket connection to server to get updates for new clipboard contents
     @MainActor
-    func connectForUpdates() {
-        guard let _ = UserStore.shared.user else { return } // Only start connections when a user exists because before that it won't work
-        self.connecting = true; self.receiveErrorMessage = nil // Reset last receive error message and mark as connecting
-        var request = URLRequest(url: wsServerUrl)
-        request.timeoutInterval = 10 * 365 * 24 * 60 * 60 // Wait as long as possible until clipboard content arrives
-        if !self.connected {
-            socket = WebSocket(request: request)
-            socket!.delegate = self
-            socket!.connect()
-        }
-    }
-    private func retryConnectForUpdatesAfterDelay() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { // Retry connecting after Xs
-            self.connectForUpdates()
-        }
-    }
-    private struct UserInitialMessageDTO: Encodable { var id: String }
-    // Receive WebSocket events
-    struct WebsocketServerMessage: Codable {
-        var event: String // Event type, e.g. "new" or "forbidden"
-        var meta: ClipboardContentSendMetadata? // Clipboard content metadata or None
-    }
-    func didReceive(event: Starscream.WebSocketEvent, client: Starscream.WebSocketClient) { // Event listener callback for all WebSocket events
-        DispatchQueue.main.async { self.connecting = false } // Not connecting any more when event was received. Update in UI thread.
-        switch event {
-        case .connected(let headers): // Connection established
-            DispatchQueue.main.async { // Execute in main thread to have access to user
-                self.connected = true
-                print("websocket is connected: \(headers)")
-                // Send user ID to receive events for new clipboard contents
-                guard let user = UserStore.shared.user else { print("Cannot connect to WebSocket without user"); return } // Require user to register for events
-                do {
-                    try client.write(string: String(data: JSONEncoder().encode(UserInitialMessageDTO(id: user.id)), encoding: .utf8)!) // Send initial greeting message to server with user ID to get updates for that ID
-                    // Automatically reconnect when the connection is lost (broken ping)
-                    self.pongReceived = true // Mark ping as received to only reconnect when the connection is lost
-                    self.pingTimer?.invalidate() // Cancel previous ping task to restart it
-                    self.pingTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { timer in // Ping every Xs to keep the server connection alive
-                        // Force reconnect when connection is broken (detected by no pong answer) to fix connection issues after laptop sleep phase
-                        if !self.pongReceived { // Connection is broken (no pong answer received to ping)
-                            print("Reconnect because of broken connection")
-                            client.disconnect(); self.socket?.disconnect(); self.connected = false // Disconnect to force re-connect
-                            DispatchQueue.main.async { self.connectForUpdates() } // Reconnect
-                        } else {
-                            self.pongReceived = false // Mark pong as not received before pinging
-                            client.write(ping: Data()) // Ping the server to check the connection and keep it alive
-                        }
-                    }
-                } catch { // Error while sending greeting message?
-                    self.receiveErrorMessage = "User does not exist"; self.connected = false // Update connection status. Update in UI thread.
-                    self.retryConnectForUpdatesAfterDelay() // Retry later
-                }
+    func downloadAndReceiveClipboardContent(serverMessage: PortalMessage, token: String) async {
+        guard let user = UserStore.shared.user, let meta = serverMessage.meta,
+              let id = serverMessage.transferId, UUID(uuidString: id) != nil,
+              let friend = UserStore.shared.getFriend(userId: meta.senderId),
+              token == connection.token else { return }
+        let context = "\(meta.senderId):\(user.id):\(id)"
+        var result = "failed"
+        defer {
+            if connection.token == token,
+               let receipt = try? encrypt(data: Data(result.utf8), friendPublicKey: friend.publicKey, context: "receipt:" + context) {
+                connection.acknowledge(id, receipt: receipt.base64EncodedString())
             }
-        case .disconnected(let reason, let code): // Disconnected
-            print("Websocket is disconnected: \(reason) with code: \(code)")
-            DispatchQueue.main.async { // Update in UI thread
-                self.receiveErrorMessage = self.receiveErrorMessage ?? "Disconnected from the server" // Keep current error message or just say "Disconnected" if no detail is known
-                self.connected = false
-            }
-            self.retryConnectForUpdatesAfterDelay() // Retry later
-        case .text(let message): // Received text event from server
-            print("Received message")
-            guard let messageData = message.data(using: .utf8), let serverMessage = try? JSONDecoder().decode(WebsocketServerMessage.self, from: messageData) else {
-                print("Unknown text from server")
-                DispatchQueue.main.async { self.receiveErrorMessage = "Server sent unknown event: \(message) Please update the app." } // Show error. Update in UI thread.
-                return
-            }
-            switch serverMessage.event {
-            case "new": // Event "New clipboard contents available"
-                Task { await self.downloadAndReceiveClipboardContent(serverMessage: serverMessage) } // Download the new received clipboard content from server
-                break
-            case "forbidden": // Event "Authentication failed"
-                DispatchQueue.main.async { self.receiveErrorMessage = "Could not authenticate with server. Use File > Reset User to fix this." } // Show message to resolve error. Update in UI thread.
-                break
-            default:
-                print("Unknown event from server: \(serverMessage.event)")
-                DispatchQueue.main.async { self.receiveErrorMessage = "Server sent unknown event: \(serverMessage.event). Please update the app." } // Show error. Update in UI thread.
-            }
-        case .binary:
-            print("Unsupported binary data from server")
-            DispatchQueue.main.async { self.receiveErrorMessage = "Server sent unsupported binary data" } // Show error. Update in UI thread.
-        case .ping: break // Ignore ping events
-        case .pong: self.pongReceived = true; break // Remember pong events for the reconnection mechanism
-        case .viabilityChanged(let connected): // Connection status changed?
-            DispatchQueue.main.async { self.connected = connected } // Show new connection status in status view on the bottom right
-            break
-        case .reconnectSuggested: // Connection should be restarted?
-            self.socket?.disconnect(); self.connected = false; self.retryConnectForUpdatesAfterDelay() // Restart connection after delay
-            break
-        case .cancelled: // Connection cancelled
-            DispatchQueue.main.async { self.connected = false } // Update connection status
-            self.retryConnectForUpdatesAfterDelay() // Retry after delay
-        case .error(let error): // Connection error?
-            DispatchQueue.main.async { // Show connection error. Update in UI thread.
-                if let error, case HTTPUpgradeError.notAnUpgrade(let code, _) = error { // Detected server error? e.g. 502
-                    let serverRequestErr = ServerRequestError.fromStatusCode(code)
-                    self.receiveErrorMessage = serverRequestErr.localizedDescription // Show user-friendly server error message
-                } else {
-                    self.receiveErrorMessage = error?.localizedDescription
-                }
-                self.connected = false
-            }
-            self.retryConnectForUpdatesAfterDelay() // Retry after delay
-        case .peerClosed: // Server closed connection? e.g. server is restarting
-            DispatchQueue.main.async { self.connected = false } // Update connection status
-            self.retryConnectForUpdatesAfterDelay() // Retry after delay
         }
-    }
-    
-    /// Download the current clipboard content from server (and paste to text clipboard or save in Downloads)
-    @MainActor
-    func downloadAndReceiveClipboardContent(serverMessage: WebsocketServerMessage) async {
-        guard let user = UserStore.shared.user else {
-            self.receiveErrorMessage = "No user found when downloading clipboard content" // Update UI in main thread
-            return
-        }
-        guard let meta = serverMessage.meta else {
-            self.receiveErrorMessage = "Server response misses metadata. Update the app." // Update UI in main thread
-            return
-        }
-        guard let senderId = serverMessage.meta?.senderId else {
-            self.sendErrorMessage = "Could not find the person that sent the clipboard contents." // Show error if friend does not exist
-            return
-        }
-        guard let friend = UserStore.shared.getFriend(userId: senderId) else {
-            // Show friend request from sender and continue copying the contents when accepted
-            FriendRequest.shared.showRequest(userId: senderId) {
-                Task { await self.downloadAndReceiveClipboardContent(serverMessage: serverMessage) }
-            }
-            return
-        }
-        FriendRequest.shared.reset() // Reset pending friend requests when successfully receiving content. Update UI in main thread.
-        self.receiveErrorMessage = nil // Reset last receive error message
-        var contentMeta: ClipboardContentSendMetadata.ContentMetadata?
-        do { contentMeta = try meta.getContentMeta() }
-        catch {
-            self.receiveErrorMessage = error.localizedDescription // Update UI in main thread
-            return
-        }
-        guard let contentMeta = contentMeta else { return } // Make Swift happy my declaring contentMeta as a constant
-        let contentUrl = serverUrl.appendingPathComponent(user.id) // Download URL for clipboard content, e.g. https://clipboardportal.pschwind.de/12345678
+        receiveErrorMessage = nil
         do {
-            let request = URLRequest(url: contentUrl, cachePolicy: .reloadIgnoringLocalCacheData)
+            let contentMeta = try meta.getContentMeta(context: "meta:" + context)
+            let contentUrl = serverUrl.appendingPathComponent("transfers").appendingPathComponent(id)
+            var request = URLRequest(url: contentUrl, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             let (encryptedData, response) = try await receiveSession.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw ServerRequestError.unknown }
             guard (200...299).contains(response.statusCode) else {
                 throw ServerRequestError.fromStatusCode(response.statusCode)
             }
 
-            let data = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey)
+            guard token == connection.token else { return }
+            let data = try decrypt(encryptedData: encryptedData, friendPublicKey: friend.publicKey, context: "data:" + context)
             let content: ClipboardContent
             switch contentMeta.type {
             case .text:
@@ -680,19 +630,28 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
                 let url = try extractTransferredCollectionToDownloads(data, modificationDates: contentMeta.modificationDates ?? [:])
                 content = .fileCollection(url, contentMeta.filenames ?? [])
             case .confetti:
+                result = "ok"
                 await onReceivedClipboardContent(.confetti)
                 return
             case .mediaCommand:
                 guard let mediaCommand = contentMeta.mediaCommand else { throw ClipboardManagerError.invalidReceivedContent }
                 guard mediaCommand.sendToOperatingSystem() else {
+                    result = "permission"
                     self.receiveErrorMessage = "Allow Clipboard Portal in System Settings > Privacy & Security > Accessibility to use Media Controls."
                     return
                 }
+                result = "ok"
                 clipboardHistory.append(ClipboardHistoryEntry(content: .mediaCommand(mediaCommand), received: true))
                 return
             }
+            guard content.copyToClipboard() else {
+                result = "clipboard"
+                receiveErrorMessage = "Could not write to clipboard."
+                return
+            }
+            result = "ok"
             SettingsStore.shared.registerReceivedTransfer(byteCount: data.count)
-            await onReceivedClipboardContent(content)
+            Task { await onReceivedClipboardContent(content) }
         } catch {
             receiveErrorMessage = "Receiving clipboard contents failed: " + error.localizedDescription
         }
@@ -709,8 +668,6 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         }
         // Play sound effect
         Task { await playSoundEffect(.receive) }
-        // Copy to clipboard
-        content.copyToClipboard()
         // Add to history
         DispatchQueue.main.async { self.clipboardHistory.append(ClipboardHistoryEntry(content: content, received: true)) } // Update clipboard history. Update UI in main thread.
         // Show notification
@@ -775,17 +732,6 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
     }
 
 
-    // Attempt to fix ClipboardPortal crashing on Johannes's M2 Ultra MacBook Pro
-    func disconnect(closeCode: UInt16 = CloseCode.normal.rawValue) {
-        guard self.socket != nil else { return }
-        self.socket?.disconnect(closeCode: closeCode) // Disconnect normally
-        self.socket?.delegate = nil // Remove delegate reference because it might have crashed the app
-        self.socket = nil // Free socket reference to recreate it the next time there is a connection
-    }
-    deinit {
-        self.disconnect(closeCode: CloseCode.normal.rawValue) // Disconnect on deinit of the class
-    }
-    
     @MainActor
     public func recoverLastReceivedClipboardItem(matching regexString: String) async {
         // Recover last received clipboard item by regex
@@ -793,6 +739,7 @@ class ClipboardManager: ObservableObject, WebSocketDelegate { // WebSocketDelega
         let lastReceivedItemMatchingRegex = self.clipboardHistory.filter { $0.received && regex.firstMatch(in: $0.content.description, options: [], range: NSRange(location: 0, length: $0.content.description.count)) != nil }
         guard let lastReceivedItem = lastReceivedItemMatchingRegex.first else { return } // Get first matching item
         // Copy to clipboard
+        lastReceivedItem.content.copyToClipboard()
         await self.onReceivedClipboardContent(lastReceivedItem.content) // Copy to clipboard (and maybe open URL)
     }
 }

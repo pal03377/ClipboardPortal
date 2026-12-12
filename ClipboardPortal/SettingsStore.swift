@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsData: Codable {
     var receiverId: String
     var notificationsEnabled: Bool
+    var errorSoundEnabled = true
     var sendSoundEnabled: Bool
     var receiveSoundEnabled: Bool
     var mediaControlsEnabled: Bool
@@ -16,6 +17,7 @@ struct SettingsData: Codable {
     enum CodingKeys: String, CodingKey {
         case receiverId
         case notificationsEnabled
+        case errorSoundEnabled
         case sendSoundEnabled
         case receiveSoundEnabled
         case mediaControlsEnabled
@@ -51,6 +53,7 @@ struct SettingsData: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.receiverId = try container.decode(String.self, forKey: .receiverId)
         self.notificationsEnabled = try container.decode(Bool.self, forKey: .notificationsEnabled)
+        errorSoundEnabled = try container.decodeIfPresent(Bool.self, forKey: .errorSoundEnabled) ?? true
         self.sendSoundEnabled = try container.decode(Bool.self, forKey: .sendSoundEnabled)
         self.receiveSoundEnabled = try container.decode(Bool.self, forKey: .receiveSoundEnabled)
         self.mediaControlsEnabled = try container.decodeIfPresent(Bool.self, forKey: .mediaControlsEnabled) ?? false

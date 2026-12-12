@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 struct ContentView: View {
     @StateObject private var userStore = UserStore.shared // Observe user store
@@ -41,7 +42,7 @@ struct ContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.top, topPadding)
                     .padding(.bottom, bottomPadding)
-                    .padding(.bottom, settingsStore.settingsData.mediaControlsEnabled ? 32 : 0)
+                    .padding(.bottom, settingsStore.settingsData.mediaControlsEnabled ? (status.label == nil ? 32 : 60) : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 ScrollView {
@@ -49,7 +50,7 @@ struct ContentView: View {
                         .padding(.horizontal, 10)
                         .padding(.top, topPadding)
                         .padding(.bottom, bottomPadding)
-                        .padding(.bottom, settingsStore.settingsData.mediaControlsEnabled ? 32 : 0)
+                        .padding(.bottom, settingsStore.settingsData.mediaControlsEnabled ? (status.label == nil ? 32 : 60) : 0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -65,7 +66,7 @@ struct ContentView: View {
                 MediaControlsView(width: size.width) { command in
                     Task { await clipboardManager.sendClipboardContent(.mediaCommand(command)) }
                 }
-                .padding(.bottom, 6)
+                .padding(.bottom, status.label == nil ? 6 : 32)
                 .transition(.opacity)
                 .onHover { hovering in
                     if hovering { isHoveringWindow = true }
@@ -73,9 +74,10 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if showHoverControls {
-                HStack(spacing: 0) {
-                    StatusView(connecting: clipboardManager.connecting, errorMessage: clipboardManager.sendErrorMessage ?? clipboardManager.receiveErrorMessage ?? userStore.userLoadErrorMessage ?? nil)
+            HStack(spacing: 0) {
+                StatusView(status: status, detail: status == .error
+                    ? userStore.userLoadErrorMessage ?? clipboardManager.receiveErrorMessage : nil)
+                if showHoverControls {
                     Button {  isSettingsOpen = true } label: {
                         Image(systemName: "gear")
                     }
@@ -86,15 +88,26 @@ struct ContentView: View {
                     .focusEffectDisabledMacOS14()
                     .padding(8)
                 }
+            }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
-                .background(Color.gray.opacity(0.25))
+                .background(Color.gray.opacity(showHoverControls ? 0.25 : 0))
                 .clipShape(.rect(topLeadingRadius: 4))
                 .onHover { hovering in
                     if hovering { isHoveringWindow = true }
                 }
-            }
         }
+    }
+
+    private var status: PortalStatus {
+        PortalStatus.resolve(
+            networkAvailable: clipboardManager.networkAvailable,
+            failure: clipboardManager.connectionFailure ?? userStore.registrationFailure,
+            userError: userStore.userLoadErrorMessage != nil,
+            connected: clipboardManager.connected,
+            hasReceiver: !settingsStore.settingsData.receiverId.isEmpty,
+            presence: clipboardManager.presence
+        )
     }
 
     @ViewBuilder

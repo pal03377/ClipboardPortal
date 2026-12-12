@@ -5,3 +5,4 @@ Caddyfile
 __pycache__
 data/*
 !data/.gitkeep
+private/

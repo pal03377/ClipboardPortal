@@ -96,6 +96,7 @@ struct MoreSettingsView: View {
             Toggle(isOn: $settingsStore.settingsData.sendSoundEnabled) {
                 Text("Sound when sending")
             }
+            Toggle("Sound on send failure", isOn: $settingsStore.settingsData.errorSoundEnabled)
             Toggle(isOn: $settingsStore.settingsData.receiveSoundEnabled) {
                 Text("Sound when receiving")
             }
@@ -125,6 +126,9 @@ struct MoreSettingsView: View {
         }
         .task(id: settingsStore.settingsData.sendSoundEnabled) {
             Task { try await settingsStore.save() }
+        }
+        .task(id: settingsStore.settingsData.errorSoundEnabled) {
+            try? await settingsStore.save()
         }
         .task(id: settingsStore.settingsData.receiveSoundEnabled) {
             Task { try await settingsStore.save() }

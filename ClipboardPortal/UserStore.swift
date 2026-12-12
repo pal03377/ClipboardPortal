@@ -40,6 +40,7 @@ class UserStore: ObservableObject {
     static let shared = UserStore()
     
     @Published var user: User? = nil
+    @Published var registrationFailure: PortalStatus?
     @Published var userLoadErrorMessage: String? = nil
 
     // Helper function to get the file path for the user data
@@ -53,6 +54,7 @@ class UserStore: ObservableObject {
 
     // Load user from storage - or create a new user on the server if it does not exist yet.
     func load() async {
+        registrationFailure = nil
         self.userLoadErrorMessage = nil // Clear previous error message
         let fileURL = try? Self.fileURL() // Get filepath e.g. file:///Users/paul/Library/Containers/de.pschwind.ClipboardPortal/Data/Library/Application%20Support/user.data
         guard let fileURL else {
@@ -69,6 +71,12 @@ class UserStore: ObservableObject {
                 self.user = newUser
                 await save(user: newUser) // Store user data locally
             } catch {
+                if let failure = error as? ServerRequestError {
+                    switch failure {
+                    case .networkError, .serverDown, .serverError: registrationFailure = .serverOffline
+                    default: registrationFailure = .error
+                    }
+                }
                 self.userLoadErrorMessage = "User creation failed: \(error.localizedDescription)"
             }
             return
@@ -122,14 +130,14 @@ class UserStore: ObservableObject {
     
     // Add a friend by their user ID. Fetches the friend's public key if it is not stored locally yet.
     func addFriend(userId: String) async throws -> Friend { // userID e.g. "12345678"
-        // Fetch friend's public key for storage
-        let friendPublicKeyBase64: String = try await ServerRequest.get(url: serverUrl.appendingPathComponent(userId).appendingPathExtension("publickey")) // Fetch friend's public key base64 from the server, e.g. https://clipboardportal.pschwind.de/12345678.pub
-        let friend = try Friend(id: userId, publicKey: .fromBase64(friendPublicKeyBase64))
-        await withCheckedContinuation { continuation in // Ensure that the friends array is updated before returning to avoid lots of issues with infinite loops and assumptions about the friend existing
-            self.user!.friends.append(friend)
-            Task { continuation.resume() }
-        }
-        await self.save(user: self.user!)
+        guard let account = user?.id else { throw ServerRequestError.forbidden }
+        let url = serverUrl.appendingPathComponent(userId).appendingPathExtension("publickey")
+        let encoded: String = try await ServerRequest.get(url: url)
+        guard user?.id == account else { throw ServerRequestError.forbidden }
+        if let existing = getFriend(userId: userId) { return existing }
+        let friend = try Friend(id: userId, publicKey: .fromBase64(encoded))
+        user?.friends.append(friend)
+        if let user { await save(user: user) }
         return friend
     }
     

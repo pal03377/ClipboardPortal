@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.15 (35)
+
+- Show friend, server, and network availability beside the status dot.
+- Confirm delivery before playing the send sound or updating history. Failed sends have a separate, optional alert sound.
+- Send consecutive items in order and isolate concurrent transfers on the server.
+- Authenticate connections with existing keys and restrict presence to mutual friends. Both Macs must update.
+
 ## 1.14 (34)
 
 - The window’s title bar now matches the rest of the window.
