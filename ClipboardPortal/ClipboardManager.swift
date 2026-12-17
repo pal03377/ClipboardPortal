@@ -11,67 +11,6 @@ enum ClipboardManagerError {
     case archiveExtractionFailed
 }
 
-enum MediaCommand: String, Codable, CaseIterable, Equatable, Hashable, CustomStringConvertible {
-    case volumeDown = "volumeDown"
-    case previousTrack = "previousTrack"
-    case playPause = "playPause"
-    case nextTrack = "nextTrack"
-    case volumeUp = "volumeUp"
-
-    var description: String {
-        switch self {
-        case .volumeDown: return "Volume Down"
-        case .previousTrack: return "Previous Track"
-        case .playPause: return "Play/Pause"
-        case .nextTrack: return "Next Track"
-        case .volumeUp: return "Volume Up"
-        }
-    }
-
-    var systemImageName: String {
-        switch self {
-        case .volumeDown: return "speaker.minus.fill"
-        case .previousTrack: return "backward.end.fill"
-        case .playPause: return "playpause.fill"
-        case .nextTrack: return "forward.end.fill"
-        case .volumeUp: return "speaker.plus.fill"
-        }
-    }
-
-    private var mediaKeyCode: Int {
-        switch self {
-        case .volumeDown: return 1
-        case .previousTrack: return 20
-        case .playPause: return 16
-        case .nextTrack: return 19
-        case .volumeUp: return 0
-        }
-    }
-
-    func sendToOperatingSystem() -> Bool {
-        guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else { return false }
-        postMediaKey(isKeyDown: true)
-        postMediaKey(isKeyDown: false)
-        return true
-    }
-
-    private func postMediaKey(isKeyDown: Bool) {
-        let keyState = isKeyDown ? 0xA : 0xB
-        let data1 = (mediaKeyCode << 16) | (keyState << 8)
-        guard let event = NSEvent.otherEvent(
-            with: .systemDefined,
-            location: .zero,
-            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(isKeyDown ? 0xA00 : 0xB00)),
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            subtype: 8,
-            data1: data1,
-            data2: -1
-        ) else { return }
-        event.cgEvent?.post(tap: .cghidEventTap)
-    }
-}
 extension ClipboardManagerError: LocalizedError { // Nice error messages
     public var errorDescription: String? {
         switch self {
@@ -318,6 +257,7 @@ class ClipboardManager: ObservableObject {
             }
         }
     }
+    @Published var showMediaAccessHelp = false
     @Published var receiveErrorMessage: String? = nil // Error message when receiving the clipboard fails
     @Published private(set) var clipboardHistory: [ClipboardHistoryEntry] = [] // History of clipboard entries for the UI
     @MainActor private lazy var temporaryFiles = TransferTemporaryFiles()
@@ -485,8 +425,9 @@ class ClipboardManager: ObservableObject {
             }
             guard result == "ok" else {
                 switch result {
+                case "volume": sendErrorMessage = "Can’t adjust volume on your friend’s audio output."
                 case "clipboard": sendErrorMessage = "Your friend couldn't update the clipboard."
-                case "permission": sendErrorMessage = "Your friend needs to enable media controls."
+                case "permission": sendErrorMessage = "macOS blocked media keys on your friend’s Mac."
                 default: sendErrorMessage = "Your friend couldn't receive the content."
                 }
                 return
@@ -635,12 +576,18 @@ class ClipboardManager: ObservableObject {
                 return
             case .mediaCommand:
                 guard let mediaCommand = contentMeta.mediaCommand else { throw ClipboardManagerError.invalidReceivedContent }
-                guard mediaCommand.sendToOperatingSystem() else {
-                    result = "permission"
-                    self.receiveErrorMessage = "Allow Clipboard Portal in System Settings > Privacy & Security > Accessibility to use Media Controls."
+                let outcome = mediaCommand.sendToOperatingSystem()
+                result = outcome.rawValue
+                switch outcome {
+                case .permission:
+                    showMediaAccessHelp = true
                     return
+                case .volume, .failed:
+                    receiveErrorMessage = "Could not apply media command: \(mediaCommand)."
+                    return
+                case .ok:
+                    break
                 }
-                result = "ok"
                 clipboardHistory.append(ClipboardHistoryEntry(content: .mediaCommand(mediaCommand), received: true))
                 return
             }

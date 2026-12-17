@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.16 (36)
+
+- Adjust volume through Core Audio on supported devices without requesting Accessibility access.
+- Explain blocked playback commands on both Macs and offer a shortcut to Accessibility settings on the receiving Mac.
+
 ## 1.15 (35)
 
 - Show friend, server, and network availability beside the status dot.

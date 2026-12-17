@@ -109,7 +109,7 @@ struct MoreSettingsView: View {
             Text("Media Controls")
                 .font(.headline)
             Toggle(isOn: $settingsStore.settingsData.mediaControlsEnabled) {
-                Text("Enable Media Controls")
+                Text("Show controls and enable shortcuts")
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 mediaShortcutRow("Volume Down", name: .mediaVolumeDown)

@@ -1,4 +1,1 @@
-Update Clipboard Portal on both Macs to keep sharing. Earlier versions cannot connect to the new server.
-
-The status dot shows when your friend is online. The send sound now plays only after the other Mac confirms delivery. If a transfer fails, you’ll see an error and hear an optional alert.
-Quick consecutive transfers arrive in order, and only confirmed friends can see your online status.
+Friends can now adjust the volume on supported audio devices without Accessibility access. If macOS blocks playback controls, Clipboard Portal shows the receiving Mac how to grant access.

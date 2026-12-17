@@ -24,6 +24,17 @@ struct ContentView: View {
         .frame(minWidth: 200)
         .frame(minHeight: 95) // Cmd+V view plus room for bottom media controls
         .modifier(DropToSendModifier())
+        .alert("Allow playback controls?", isPresented: $clipboardManager.showMediaAccessHelp) {
+            Button("Open Accessibility Settings") {
+                if !CGPreflightPostEventAccess() && !CGRequestPostEventAccess(),
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A friend sent a playback command. To let friends use play, pause and track controls, allow Clipboard Portal under Privacy & Security → Accessibility. Then ask them to try again.")
+        }
         .background(WindowReader { window in
             contentWindow = window
         })
